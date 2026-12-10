@@ -825,11 +825,11 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     if above_7 and adx >= 22 and rsrs >= 0.5:
         confirm_stage = "右侧确认 (高胜率持股)"
     elif (c > e20 or xiao3_up) and rsrs >= 0.2:
-        confirm_stage = "小右侧结构 (突破划分点试仓)"
+        confirm_stage = "初步右侧转强 (突破关键阻力试仓)"
     elif rsrs > rsrs_prev3 or cmf > 0.05 or bw_pct <= 25:
-        confirm_stage = "左侧钝化 (高赔率潜伏观察)"
+        confirm_stage = "底部企稳信号 (高赔率潜伏观察)"
     else:
-        confirm_stage = "空头防线外 (持币等待)"
+        confirm_stage = "弱势防守区间 (持币等待)"
 
     # 两指标信号分歧裁决结果（当趋势分与风险分同时偏高或居中拉锯时）
     if trend_score >= 55 and escape_score >= 45:

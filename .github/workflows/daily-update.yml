@@ -22,10 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  fetch-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  fetch:
     runs-on: ubuntu-latest
     steps:
       - name: 拉取仓库代码
@@ -62,6 +59,13 @@ jobs:
         with:
           path: '.'
 
+  deploy:
+    needs: fetch
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - name: 部署至 GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

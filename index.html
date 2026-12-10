@@ -147,8 +147,8 @@
             <div class="font-bold text-emerald-900">板块一分值定义（0–100 分明确含义）</div>
             <ul class="text-emerald-900/90 space-y-0.5">
               <li><b>80–100｜强势上升趋势：</b>8线多头站上年线 + RSRS&gt;0.7 + CMF&gt;0，全速持股、少做差价。</li>
-              <li><b>65–79｜小右侧转强确认：</b>突破关键点位或均线粘连放量向上，允许右侧加仓至 65%–85%。</li>
-              <li><b>45–64｜左侧钝化 / 无趋势过渡：</b>若 RSRS/CMF 先行拐正属左侧试仓；若 ADX&lt;19.5 则属无趋势震荡（20–30% 网格）。</li>
+              <li><b>65–79｜右侧转强确认：</b>突破关键阻力位或均线粘连放量向上，允许右侧加仓至 65%–85%。</li>
+              <li><b>45–64｜底部企稳蓄势 / 无趋势过渡：</b>若 RSRS/CMF 先行拐正属左侧试仓；若 ADX&lt;19.5 则属无趋势震荡（20–30% 网格）。</li>
               <li><b>25–44 / 0–24｜弱势整固 / 空头下跌：</b>均线压制且 RSRS 走弱，严禁追高或盲目抄底。</li>
             </ul>
           </div>
@@ -195,8 +195,8 @@
             <p class="text-slate-600 mt-1">先查上证趋势与全市场行业上涨占比（当前 <span id="tieBreadth" class="mono font-bold">--</span>）。大盘破位或上涨行业占比&lt;30%时，优先控制风险。</p>
           </div>
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
-            <div class="font-bold text-indigo-700">2. 级别与划分点</div>
-            <p class="text-slate-600 mt-1">日线权重远高于分时（多维市场分析“低级别信号”原则）。未跌破日线 EMA20 或微浪型划分点前，上升段勿乱做差价。</p>
+            <div class="font-bold text-indigo-700">2. 级别与关键支撑位</div>
+            <p class="text-slate-600 mt-1">日线权重远高于分时（大周期决定方向，小周期仅作验证）。未跌破日线 EMA20 或关键支撑位前，上升段勿乱做差价。</p>
           </div>
           <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
             <div class="font-bold text-indigo-700">3. RSRS + CMF 双尺</div>
@@ -567,7 +567,10 @@
 
   <script>
     const STORAGE_KEY = 'etf_dual_monitor_v5';
-    const DATA_URL = './data/dashboard_data.json';
+    const LOCAL_DATA_URL = './data/dashboard_data.json';
+    const DATA_URL = location.hostname.endsWith('workbuddy.host')
+      ? 'https://python4am.github.io/etf-dual-monitor/data/dashboard_data.json'
+      : LOCAL_DATA_URL;
 
     let appData = null;
     let selectedEtf = '588710';
@@ -627,8 +630,16 @@
     }
 
     async function fetchDashboardData() {
-      const res = await fetch(`${DATA_URL}?t=${Date.now()}`, { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      let res;
+      try {
+        res = await fetch(`${DATA_URL}?t=${Date.now()}`, { cache: 'no-store' });
+      } catch (e) {
+        if (DATA_URL === LOCAL_DATA_URL) throw e;
+      }
+      if ((!res || !res.ok) && DATA_URL !== LOCAL_DATA_URL) {
+        res = await fetch(`${LOCAL_DATA_URL}?t=${Date.now()}`, { cache: 'no-store' });
+      }
+      if (!res || !res.ok) throw new Error(`HTTP ${res ? res.status : '网络错误'}`);
       appData = await res.json();
     }
 
@@ -688,8 +699,8 @@
 
     function getTrendTierLabel(s) {
       if (s >= 80) return '80–100 强势上升趋势';
-      if (s >= 65) return '65–79 小右侧转强';
-      if (s >= 45) return '45–64 左侧/震荡过渡';
+      if (s >= 65) return '65–79 右侧转强';
+      if (s >= 45) return '45–64 蓄势/震荡过渡';
       if (s >= 25) return '25–44 弱势整固';
       return '0–24 空头主跌';
     }
