@@ -1,0 +1,67 @@
+name: 每日双引擎ETF数据自动抓取并部署Pages
+
+on:
+  schedule:
+    # 周一至周五 北京时间 08:30（UTC 00:30）盘前更新美债、ZQ联邦基金期货、油价与隔夜美股半导体
+    - cron: '30 0 * * 1-5'
+    # 周一至周五 北京时间 14:52（UTC 06:52）尾盘抓取512100/510300国家队15分钟脉冲
+    - cron: '52 6 * * 1-5'
+    # 周一至周五 北京时间 16:15（UTC 08:15）盘后抓取收盘K线、SSE份额、两融、中债10Y与IM贴水并重算回测
+    - cron: '15 8 * * 1-5'
+  workflow_dispatch:
+  push:
+    branches: ['main']
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-dual-monitor"
+  cancel-in-progress: false
+
+jobs:
+  fetch-and-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 拉取仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 安装轻量依赖
+        run: pip install -r requirements.txt
+
+      - name: 抓取全量实盘数据并运行双引擎重算
+        run: python scripts/fetch_daily_data.py
+
+      - name: 提交更新后的数据快照回仓库
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/dashboard_data.json data/history.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(data): 自动同步双引擎ETF监测数据 $(date -u +'%Y-%m-%d %H:%M UTC')"
+            git push
+          else
+            echo "数据无变更，跳过提交"
+          fi
+
+      - name: 配置 GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传静态站点产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: '.'
+
+      - name: 部署至 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
