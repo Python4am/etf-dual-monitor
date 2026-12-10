@@ -28,6 +28,11 @@ jobs:
       - name: 拉取仓库代码
         uses: actions/checkout@v4
 
+      - name: 同步 main 最新数据
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+
       - name: 配置 Python 环境
         uses: actions/setup-python@v5
         with:
