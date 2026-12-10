@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-ETF 双引擎协同监测系统 · 每日全自动抓取与量化回测引擎 (v5.0)
+ETF 趋势与风险协同监测系统 · 每日全自动抓取与量化回测引擎 (v5.0)
 ==================================================================
 核心覆盖：
   - 主焦点：588710 科创半导体设备ETF华泰柏瑞
   - 扩展监控：588080 科创50ETF易方达、512100 中证1000ETF南方、515880 通信ETF国泰、512800 银行ETF华宝、562500 机器人ETF华夏
   - 2000年至今长周期基准：000001.SS 上证综指（6,500+ 交易日全周期回测）
-前瞻量化 + 《台球之门》体系：
+前瞻量化 + 多维市场分析体系：
   - 光大证券 RSRS 右偏标准分（OLS High~Low 斜率 Z-score × R²，提前 3-10 日预警拐点）
   - CMF(20) 蔡金资金流（识别量价顶/底背离）
   - 布林带宽挤压分位 (BW%) + 均线粘连离散度（捕捉变盘临界点）
   - VIX 恐慌回落与 VIX/VIX3M 期限结构倒挂 + CBOT 联邦基金期货 ZQ 远期加降息曲线
-  - 《台球之门》：战略>战役>战术三层结构、成交金额排行榜与行业扩散度、男/女上尉、小3战法、三级台阶与三套预案
-  - 国家队：512100/510300 尾盘15分脉冲、上交所官方 ETF 每日份额净申赎、中金所 IM 年化贴水
+  - 多维市场分析：市场阶段>资金主线>交易信号三层结构、成交金额排行榜与行业扩散度、均线多空结构、高低点上移形态、趋势确认与三套预案
+  - 宽基ETF资金：512100/510300 尾盘15分脉冲、上交所官方 ETF 每日份额净申赎、中金所 IM 年化贴水
 """
 
 import calendar
@@ -38,7 +38,7 @@ CN_SESS.trust_env = False
 CN_SESS.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Connection": "close"})
 
 ETF_LIST = [
-    {"code": "588710", "prefix": "sh", "name": "科创半导体设备ETF华泰柏瑞", "short": "科创半导体设备", "cat": "主焦点·国产设备", "role": "国产晶圆设备主升弹性引擎"},
+    {"code": "588710", "prefix": "sh", "name": "科创半导体设备ETF华泰柏瑞", "short": "科创半导体设备", "cat": "主焦点·国产设备", "role": "国产晶圆设备趋势弹性引擎"},
     {"code": "588080", "prefix": "sh", "name": "科创50ETF易方达", "short": "科创50ETF", "cat": "硬科技宽基", "role": "科创板大盘科技总风向标"},
     {"code": "512100", "prefix": "sh", "name": "中证1000ETF南方", "short": "中证1000ETF", "cat": "中小盘宽基", "role": "汇金平准锚 × 小盘流动性基准"},
     {"code": "515880", "prefix": "sh", "name": "通信ETF国泰", "short": "通信ETF国泰", "cat": "海外算力链", "role": "CPO/光通信估值修复与海外映射"},
@@ -599,24 +599,24 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     cmf_prev5 = tech["cmf"][max(0, idx - 5)]
     bw_pct = tech["bwPct"][idx]
 
-    # Moving average dispersion (《台球之门》均线粘连度)
+    # Moving average dispersion (多维市场分析均线粘连度)
     ma4 = [e5, e10, e20, e60]
     ma_mean = sum(ma4) / 4.0
     ma_disp = (math.sqrt(sum((x - ma_mean) ** 2 for x in ma4) / 4.0) / ma_mean * 100.0) if ma_mean > 0 else 5.0
 
-    # 《台球之门》男上尉 / 女上尉
+    # 均线多空结构：短期趋势与长期趋势是否同时向上
     above_7 = (c > e5 and c > e10 and c > e20 and c > e30 and c > e60 and c > e120 and e5 > e20)
     above_year = (c > e250)
     if above_7 and above_year and e20 > e60:
-        captain_tag = "男上尉 (8线上+年线)"
+        captain_tag = "强势多头（主要均线上方且站上年线）"
     elif above_7:
-        captain_tag = "女上尉 (7线上/年线下)"
+        captain_tag = "短期多头（主要均线上方、年线下方）"
     elif c > e20:
-        captain_tag = "整固修复 (站上20线)"
+        captain_tag = "修复整理（站上20日均线）"
     else:
-        captain_tag = "空头蓄势 (20线下方)"
+        captain_tag = "弱势整理（位于20日均线下方）"
 
-    # 《台球之门》小3战法 (高低点上移)
+    # 多维市场分析高低点上移形态 (高低点上移)
     w1_hi = max(x["high"] for x in bars[max(0, idx - 9):max(1, idx - 4)])
     w1_lo = min(x["low"] for x in bars[max(0, idx - 9):max(1, idx - 4)])
     w2_hi = max(x["high"] for x in bars[max(0, idx - 4):idx + 1])
@@ -685,8 +685,8 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     if idx == len(bars) - 1 and ctx.get("live_nt_boost") is not None:
         nt_score = max(0.0, min(100.0, 0.5 * nt_score + 0.5 * ctx["live_nt_boost"]))
 
-    # ==================== 板块一：主升浪捕捉分 (0-100) ====================
-    # 1. 趋势结构与男/女上尉 (30%)
+    # ==================== 板块一：上升趋势捕捉分 (0-100) ====================
+    # 1. 趋势结构与均线多空结构 (30%)
     s_struct = 0.0
     if above_7 and above_year: s_struct += 35
     elif above_7: s_struct += 26
@@ -699,21 +699,21 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     if xiao3_up: s_struct += 10
     s_struct = min(100.0, s_struct)
 
-    # 2. 前瞻领涨引擎 [光大RSRS + CMF资金吸筹 + 布林挤压起爆 + ADX启动] (35%)
+    # 2. 前瞻领涨引擎 [光大RSRS + CMF资金吸筹 + 布林挤压转强 + ADX启动] (35%)
     s_lead = 15.0
     if rsrs >= 0.8: s_lead += 35
     elif rsrs >= 0.35: s_lead += 24
     elif rsrs > rsrs_prev3 and rsrs > -0.2: s_lead += 14  # 左侧拐头领先！
     if cmf >= 0.10: s_lead += 22
     elif cmf > 0.0 and cmf > cmf_prev5: s_lead += 14
-    # 布林挤压/均线粘连起爆临界点
+    # 布林挤压/均线粘连转强临界点
     if (bw_pct <= 25.0 or ma_disp <= 1.8) and (day_ret > 0.8 or vol_r20 >= 1.15 or rsrs > 0.2):
         s_lead += 22
     if adx >= 22 and pdi > ndi: s_lead += 12
     elif adx < 18: s_lead -= 12  # 无趋势惩罚
     s_lead = max(0.0, min(100.0, s_lead))
 
-    # 3. 流动性 + 国家队 + 战役层主线RS (20%)
+    # 3. 流动性 + 宽基ETF资金 + 战役层主线RS (20%)
     s_liq = 45.0
     if rz_chg20 >= 2.0: s_liq += 22
     elif rz_chg20 >= 0: s_liq += 10
@@ -738,7 +738,7 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     s_macro = max(0.0, min(100.0, s_macro))
 
     trend_base = round(0.30 * s_struct + 0.35 * s_lead + 0.20 * s_liq + 0.15 * s_macro)
-    # 前瞻领先修正：RSRS 强反转或恐慌回落/布林挤压起爆时，提前突破均线滞后
+    # 前瞻领先修正：RSRS 强反转或恐慌回落/布林挤压转强时，提前突破均线滞后
     pre_trend_bonus = 0
     if rsrs >= 0.9: pre_trend_bonus += 16
     elif rsrs >= 0.55 and rsrs > rsrs_prev3: pre_trend_bonus += 10
@@ -746,7 +746,7 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     if bw_pct <= 20.0 and day_ret > 1.0 and rsrs > 0.2: pre_trend_bonus += 8
     trend_score = max(0, min(100, trend_base + pre_trend_bonus))
 
-    # ==================== 板块二：逃顶与前瞻风控分 (0-100) ====================
+    # ==================== 板块二：高位风险与前瞻风控分 (0-100) ====================
     # 1. 前瞻见顶因子 [RSRS高位塌陷/极端正偏 + CMF顶背离 + 高位天量长上影 + 乖离过热] (45%)
     r_lead_top = 0.0
     in_upper_zone = (high_pos_in_60 >= 75 and bias20 >= 4.0) or (bias20 >= 8.0)
@@ -791,7 +791,7 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     if sox_ret5 <= -7.0 and code != "512800": r_macro += 18
     r_macro = min(100.0, r_macro)
 
-    # 4. 国家队撤离与高位换手拥挤 (10%)
+    # 4. 宽基ETF资金撤离与高位换手拥挤 (10%)
     r_crowd = 10.0
     if high_pos_in_60 >= 68 and vol_r20 >= 2.0: r_crowd += 50
     if nt_score < 42: r_crowd += 28
@@ -799,7 +799,7 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     r_crowd = min(100.0, r_crowd)
 
     esc_base = round(0.45 * r_lead_top + 0.25 * r_break + 0.20 * r_macro + 0.10 * r_crowd)
-    # 前瞻逃顶直通脉冲：高位区出现 RSRS 拐头转负 或 极值过热+长上影放量，不待均线死叉即抬升风险分
+    # 前瞻高位风险直通脉冲：高位区出现 RSRS 拐头转负 或 极值过热+长上影放量，不待均线死叉即抬升风险分
     top_early_bonus = 0
     if in_upper_zone and rsrs < -0.2: top_early_bonus += 22
     elif in_upper_zone and rsrs < rsrs_prev3 - 0.8: top_early_bonus += 14
@@ -811,17 +811,17 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     if adx < 19.5 and abs(bias20) < 4.5 and abs(rsrs) < 0.7 and trend_score < 60 and escape_score < 48:
         regime_key, regime_label = "RANGE_CHOP", "无趋势震荡"
     elif escape_score >= 65 or (escape_score >= 54 and in_upper_zone and rsrs < -0.3):
-        regime_key, regime_label = "TOP_RED", "红色逃顶/重防守"
+        regime_key, regime_label = "TOP_RED", "高风险（优先防守）"
     elif escape_score >= 45 and in_upper_zone:
-        regime_key, regime_label = "OVERHEAT_YELLOW", "高位过热/冲高黄警"
+        regime_key, regime_label = "OVERHEAT_YELLOW", "高位过热（谨慎追高）"
     elif trend_score >= 62 and escape_score < 45:
-        regime_key, regime_label = "UPTREND", "主升浪/右侧进攻"
+        regime_key, regime_label = "UPTREND", "上升趋势/右侧进攻"
     elif c < e20 and ndi > pdi and rsrs < 0.3:
         regime_key, regime_label = "DOWNTREND", "右侧下跌防守"
     else:
         regime_key, regime_label = "CONSOLIDATION", "筑底/蓄势过渡"
 
-    # 《台球之门》三级确认台阶
+    # 多维市场分析三级确认台阶
     if above_7 and adx >= 22 and rsrs >= 0.5:
         confirm_stage = "右侧确认 (高胜率持股)"
     elif (c > e20 or xiao3_up) and rsrs >= 0.2:
@@ -831,20 +831,20 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     else:
         confirm_stage = "空头防线外 (持币等待)"
 
-    # 两指标打架裁决结果（当趋势分与风险分同时偏高或居中拉锯时）
+    # 两指标信号分歧裁决结果（当趋势分与风险分同时偏高或居中拉锯时）
     if trend_score >= 55 and escape_score >= 45:
         if rsrs < 0 or (c >= hi20 * 0.97 and cmf < 0):
-            tie_verdict = "服从逃顶防守：RSRS转负或CMF量价顶背离，严防假突破派发，仓位限 ≤30%"
+            tie_verdict = "优先防守：RSRS转负或CMF量价顶背离，警惕假突破与高位派发，仓位控制在30%以内"
         elif rsrs >= 0.5 and cmf >= 0 and c > e20:
-            tie_verdict = "偏向主升中继：RSRS>0.5且CMF净流入，日线未破20线勿盲目做飞，控仓 45%–55% 回踩低吸"
+            tie_verdict = "趋势延续概率较高：RSRS>0.5且CMF净流入，日线未跌破20日均线时减少频繁买卖，仓位45%–55%，回踩分批低吸"
         else:
             tie_verdict = "中性分歧拉锯：等待日线收盘明确站稳或跌破 EMA20 再倾斜仓位"
     elif regime_key == "RANGE_CHOP":
         tie_verdict = "无趋势震荡期：ADX<19.5且均线缠绕，仅 20%–30% 网格，不做趋势追单"
     elif regime_key == "UPTREND":
-        tie_verdict = "单边主升一致性强：按《台球之门》原则上升行情少做差价，沿 20 日线持股待涨"
+        tie_verdict = "上升趋势信号一致：沿20日均线持股，减少频繁差价交易"
     elif regime_key in ("TOP_RED", "DOWNTREND"):
-        tie_verdict = "防守优先：空头/红警主导，保住净值回撤，静待 RSRS 翻正或 VIX 回落"
+        tie_verdict = "防守优先：空头或高风险信号主导，控制净值回撤，等待RSRS翻正或VIX回落"
     else:
         tie_verdict = "左侧蓄势过渡：分批于支撑区试仓，待放量站稳突破带再加仓"
 
@@ -880,8 +880,8 @@ def run_backtest(bars, tech, code, ctx):
     for e in evals:
         by_reg.setdefault(e["regimeKey"], []).append(e)
     names = {
-        "UPTREND": "主升浪/右侧进攻", "CONSOLIDATION": "筑底/蓄势过渡", "RANGE_CHOP": "无趋势震荡",
-        "OVERHEAT_YELLOW": "高位过热/冲高黄警", "TOP_RED": "红色逃顶/重防守", "DOWNTREND": "右侧下跌防守",
+        "UPTREND": "上升趋势/右侧进攻", "CONSOLIDATION": "筑底/蓄势过渡", "RANGE_CHOP": "无趋势震荡",
+        "OVERHEAT_YELLOW": "高位过热（谨慎追高）", "TOP_RED": "高风险（优先防守）", "DOWNTREND": "右侧下跌防守",
     }
     regime_stats = []
     for k in ["UPTREND", "CONSOLIDATION", "RANGE_CHOP", "OVERHEAT_YELLOW", "TOP_RED", "DOWNTREND"]:
@@ -993,9 +993,9 @@ def main():
     try:
         tail_512 = fetch_5min_tail_pulse("sh512100")
         tail_510 = fetch_5min_tail_pulse("sh510300")
-        field_status["国家队尾盘15分钟脉冲"] = f"正常 · 512100尾盘 {tail_512['tail15mYi']}亿 (占比 {tail_512['tailSharePct']}%)"
+        field_status["宽基ETF资金尾盘15分钟脉冲"] = f"正常 · 512100尾盘 {tail_512['tail15mYi']}亿 (占比 {tail_512['tailSharePct']}%)"
     except Exception as e:
-        field_status["国家队尾盘15分钟脉冲"] = f"降级 · {e}"
+        field_status["宽基ETF资金尾盘15分钟脉冲"] = f"降级 · {e}"
 
     sse_shares = {}
     try:
@@ -1112,13 +1112,13 @@ def main():
     if "000001.SS" in engines:
         ev_ss = engines["000001.SS"]["_evals"]
         for dt, tag, note in [
-            ("2007-10-16", "2007 6124历史大顶", "牛市极值，观察 RSRS 与逃顶预警"),
-            ("2007-11-01", "6124后确认跌破", "RSRS 急转 -0.72，逃顶警报拉响"),
+            ("2007-10-16", "2007 6124历史大顶", "牛市极值，观察 RSRS 与高位风险预警"),
+            ("2007-11-01", "6124后确认跌破", "RSRS 急转 -0.72，高位风险警报拉响"),
             ("2008-11-04", "2008 1664历史大底", "均线空头但 RSRS 领先翻正至 +1.39 且 VIX 飙至 47.7 见顶回落"),
-            ("2015-06-12", "2015 5178见顶当天", "均线全多头但 RSRS 提前转负 (-0.62)，比均线死叉提前逃顶"),
-            ("2019-01-04", "2019 2440底部拐点", "布林挤压与恐慌出清，开启2019春季主升"),
-            ("2024-09-18", "2024 9·24起爆前夜", "均线尚未翻多，但 RSRS 领先升破 +1.05 捕捉主升前兆"),
-            ("2026-12-10", "当前大盘战略坐标", "对照《台球之门》战略层阶段与主线强弱"),
+            ("2015-06-12", "2015 5178见顶当天", "均线全多头但 RSRS 提前转负 (-0.62)，比均线死叉提前高位风险"),
+            ("2019-01-04", "2019 2440底部拐点", "布林挤压与恐慌出清，开启2019春季趋势"),
+            ("2024-09-18", "2024 9·24转强前夜", "均线尚未翻多，但 RSRS 领先升破 +1.05 捕捉趋势前兆"),
+            ("2026-12-10", "当前大盘环境", "对照大盘所处阶段与行业资金主线强弱"),
         ]:
             cand = next((x for x in ev_ss if x["date"] >= dt), None)
             if cand:
@@ -1128,11 +1128,11 @@ def main():
         ev_588 = engines["588710"]["_evals"]
         for dt, tag, note in [
             ("2025-12-05", "无趋势震荡期", "ADX<19.5 且均线粘连，显式判定为无趋势震荡而非盲目多头"),
-            ("2026-01-05", "春季主升启动前", "RSRS 转强 + 站上均线，提前进入右侧主升"),
-            ("2026-04-20", "Q2翻倍主升前夜", "均线粘连突破 + 小3高低点上移，后20日大涨 +47%"),
-            ("2026-07-01", "7月历史见顶日", "Bias20>+27%、量比2.70配74%长上影，逃顶分提前预警"),
+            ("2026-01-05", "春季趋势启动前", "RSRS 转强 + 站上均线，提前进入右侧趋势"),
+            ("2026-04-20", "Q2翻倍趋势前夜", "均线粘连突破 + 高低点上移，后20日大涨 +47%"),
+            ("2026-07-01", "7月历史见顶日", "Bias20>+27%、量比2.70配74%长上影，高位风险分提前预警"),
             ("2026-09-28", "秋跌前无趋势陷阱", "ADX=13.7无趋势，规避后20日 -33.9% 主跌"),
-            ("2026-12-10", "最新实盘坐标", "66亿天量长上影：触发高位过热黄警与打架裁决规则"),
+            ("2026-12-10", "最新实盘坐标", "66亿天量长上影：触发高位过热警示与信号分歧裁决规则"),
         ]:
             cand = next((x for x in ev_588 if x["date"] >= dt), None)
             if cand:
@@ -1161,8 +1161,8 @@ def main():
     # Add 000001.SS meta card for long-horizon reference
     ss_latest = engines.get("000001.SS", {}).get("latest", {})
     etf_cards["000001.SS"] = {
-        "code": "000001.SS", "name": "上证综合指数 (2000至今战略基准)", "short": "上证综指", "cat": "战略基准",
-        "role": "《台球之门》战略层大盘锚 & 2000年以来长周期回测基准",
+        "code": "000001.SS", "name": "上证综合指数（2000年至今大盘基准）", "short": "上证综指", "cat": "大盘基准",
+        "role": "大盘趋势判断与2000年以来长周期回测基准",
         "price": ss_latest.get("close", 3652.71), "pct": live_quotes.get("sh000001", {}).get("pct", 0.49),
         "turnoverYi": round((ashare_vol or 1.67) * 5000, 1), "high52": 4258.86, "low52": 3455.04,
         "sharesYi": None, "deltaSharesYi": None, "deltaFlowYi": None,
@@ -1238,7 +1238,7 @@ def main():
         "nationalTeam": {
             "compositeScore": round(nt_boost, 1), "tail512100": tail_512, "tail510300": tail_510,
             "sseShares": share_deltas, "imFutures": im_data,
-            "policyAnchor": "稳市机制常态化 + 《台球之门》“补一缺留一缺”承接特征",
+            "policyAnchor": "稳市机制常态化，关注宽基ETF尾盘成交与官方份额变化所反映的资金承接强度",
         },
         "engines": engines,
         "examples": examples,
@@ -1264,7 +1264,7 @@ def main():
         if not l:
             print(f"  => {c:9s} | 数据缺失，跳过（该标的本次未取得足够历史K线）")
             continue
-        print(f"  => {c:9s} | 价={l['close']} | 主升={l['trendScore']} | 逃顶={l['escapeScore']} | RSRS={l['rsrs']:+.2f} | CMF={l['cmf']:+.2f} | {l['captainTag']} | {l['regimeLabel']}")
+        print(f"  => {c:9s} | 价={l['close']} | 趋势={l['trendScore']} | 高位风险={l['escapeScore']} | RSRS={l['rsrs']:+.2f} | CMF={l['cmf']:+.2f} | {l['captainTag']} | {l['regimeLabel']}")
 
 
 if __name__ == "__main__":
