@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ETF 趋势与风险协同监测系统 · 每日全自动抓取与量化回测引擎 (v7.0)
+ETF 趋势与风险协同监测系统 · 每日全自动抓取与量化回测引擎 (v8.1)
 ==================================================================
 核心覆盖：
   - 主焦点：588710 科创半导体设备ETF华泰柏瑞
@@ -39,13 +39,16 @@ CN_SESS.trust_env = False
 CN_SESS.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Connection": "close"})
 
 ETF_LIST = [
-    {"code": "588710", "prefix": "sh", "name": "科创半导体设备ETF华泰柏瑞", "short": "科创半导体设备", "cat": "主焦点·国产设备", "role": "国产晶圆设备趋势弹性引擎"},
-    {"code": "588080", "prefix": "sh", "name": "科创50ETF易方达", "short": "科创50ETF", "cat": "硬科技宽基", "role": "科创板大盘科技总风向标"},
-    {"code": "512100", "prefix": "sh", "name": "中证1000ETF南方", "short": "中证1000ETF", "cat": "中小盘宽基", "role": "汇金平准锚 × 小盘流动性基准"},
-    {"code": "515880", "prefix": "sh", "name": "通信ETF国泰", "short": "通信ETF国泰", "cat": "海外算力链", "role": "CPO/光通信估值修复与海外映射"},
-    {"code": "512800", "prefix": "sh", "name": "银行ETF华宝", "short": "银行ETF华宝", "cat": "红利防御锚", "role": "低波红利避险与风格跷跷板锚"},
-    {"code": "562500", "prefix": "sh", "name": "机器人ETF华夏", "short": "机器人ETF华夏", "cat": "AI具身智能", "role": "人形机器人与工控高弹性赛道"},
+    {"code": "588710", "prefix": "sh", "name": "科创半导体设备ETF华泰柏瑞", "short": "科创半导体设备", "cat": "主焦点·国产设备", "role": "国产晶圆设备趋势弹性引擎", "assetRole": "MOMENTUM_TREND"},
+    {"code": "588080", "prefix": "sh", "name": "科创50ETF易方达", "short": "科创50ETF", "cat": "硬科技宽基", "role": "科创板大盘科技总风向标", "assetRole": "MOMENTUM_TREND"},
+    {"code": "512100", "prefix": "sh", "name": "中证1000ETF南方", "short": "中证1000ETF", "cat": "中小盘宽基", "role": "汇金平准锚 × 小盘流动性基准", "assetRole": "MOMENTUM_TREND"},
+    {"code": "515880", "prefix": "sh", "name": "通信ETF国泰", "short": "通信ETF国泰", "cat": "海外算力链", "role": "CPO/光通信估值修复与海外映射", "assetRole": "MOMENTUM_TREND"},
+    {"code": "512800", "prefix": "sh", "name": "银行ETF华宝", "short": "银行ETF华宝", "cat": "红利防御锚", "role": "低波红利避险与风格跷跷板锚", "assetRole": "DIVIDEND_DEFENSE"},
+    {"code": "562500", "prefix": "sh", "name": "机器人ETF华夏", "short": "机器人ETF华夏", "cat": "AI具身智能", "role": "人形机器人与工控高弹性赛道", "assetRole": "MOMENTUM_TREND"},
 ]
+
+ASSET_ROLE_MAP = {item["code"]: item["assetRole"] for item in ETF_LIST}
+ASSET_ROLE_MAP["000001.SS"] = "MOMENTUM_TREND"
 
 WATCH_STOCKS = [
     # 588710 科创半导体设备ETF
@@ -1201,7 +1204,7 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
         tie_verdict = "左侧蓄势过渡：分批于支撑区试仓，待放量站稳突破带再加仓"
 
     return {
-        "date": d, "close": round(c, 3), "high": round(hi, 3), "low": round(lo, 3),
+        "date": d, "open": round(o, 3), "close": round(c, 3), "high": round(hi, 3), "low": round(lo, 3),
         "pct": round(day_ret, 2),
         "amtYi": round(b["amt"] / 1e8, 2),
         "ema5": round(e5, 3), "ema10": round(e10, 3), "ema20": round(e20, 3), "ema60": round(e60, 3), "ema250": round(e250, 3),
@@ -1229,9 +1232,112 @@ def escape_score_chk(es):
     return es >= 45
 
 
-def compute_warning_audit(bars, evals, start_idx):
-    """Audit historical turning-point warning recall & V7 NAV performance across full available history."""
-    pos_map = {"UPTREND": 0.90, "OVERHEAT_YELLOW": 0.75, "CONSOLIDATION": 0.45, "RANGE_CHOP": 0.25, "DOWNTREND": 0.10, "TOP_RED": 0.10}
+def compute_execution_target(ev, asset_role, dec=3):
+    """Unified causal execution layer: signal at T close, fill at T+1 open.
+
+    Ex-ante role is fixed solely by asset class (no future data / no length thresholds):
+    - DIVIDEND_DEFENSE (512800): 100% above EMA60, 50% below it; the same line governs the base position.
+    - MOMENTUM_TREND (all other targets): T close >= EMA20 holds 100% at T+1 open, otherwise 0%.
+      The extreme-top overlay was removed after it failed the net Sharpe/Calmar ablation.
+    """
+    c = ev["close"]
+    e20 = ev["ema20"]
+    e60 = ev["ema60"]
+    if asset_role == "DIVIDEND_DEFENSE":
+        trig = round(e60, dec) if e60 else round(e20, dec)
+        buf = round((c / trig - 1.0) * 100.0, 2) if trig > 0 else 0.0
+        defensive_w = 1.0 if c >= e60 else 0.5
+        return {
+            "assetRole": asset_role,
+            "execWeight": defensive_w,
+            "execReason": "红利防御底仓 · 站稳EMA60持有" if defensive_w == 1.0 else "低于EMA60 · 降至50%观察仓",
+            "triggerPrice": trig,
+            "triggerBufferPct": buf,
+        }
+    trig = round(e20, dec) if e20 else round(c, dec)
+    buf = round((c / trig - 1.0) * 100.0, 2) if trig > 0 else 0.0
+    if c < e20:
+        w = 0.0
+        reason = "跌破EMA20防线 · 空仓避险/切入红利盾"
+    else:
+        w = 1.0
+        reason = "站稳EMA20趋势线上方 · 满仓持有"
+    return {
+        "assetRole": asset_role,
+        "execWeight": w,
+        "execReason": reason,
+        "triggerPrice": trig,
+        "triggerBufferPct": buf,
+    }
+
+
+def _calc_perf_stats(navs, daily_rets, cash_apy=0.0):
+    n = len(daily_rets)
+    if n < 2:
+        return {"ret": 0.0, "maxDd": 0.0, "sharpe": 0.0, "calmar": 0.0}
+    total_ret = (navs[-1] / navs[0] - 1.0) * 100.0
+    pk = navs[0]
+    mdd = 0.0
+    for v in navs:
+        if v > pk:
+            pk = v
+        dd = (v / pk - 1.0) * 100.0
+        if dd < mdd:
+            mdd = dd
+    cash_daily = (1.0 + cash_apy) ** (1.0 / 252.0) - 1.0 if cash_apy > -1 else 0.0
+    excess_rets = [r - cash_daily for r in daily_rets]
+    mean_r = sum(excess_rets) / n
+    var_r = sum((r - mean_r) ** 2 for r in excess_rets) / max(1, n - 1)
+    std_r = math.sqrt(var_r)
+    sharpe = (mean_r / std_r) * math.sqrt(252.0) if std_r > 1e-12 else 0.0
+    years = max(n / 252.0, 1.0 / 252.0)
+    cagr = ((navs[-1] / navs[0]) ** (1.0 / years) - 1.0) * 100.0 if navs[-1] > 0 else -100.0
+    calmar = cagr / abs(mdd) if mdd < -1e-6 else 0.0
+    return {
+        "ret": round(total_ret, 1),
+        "maxDd": round(mdd, 1),
+        "sharpe": round(sharpe, 2),
+        "calmar": round(calmar, 2),
+    }
+
+
+def _simulate_open_execution(evals, weight_fn, switch_cost=0.0005, cash_apy=0.018):
+    """Trade at T+1 open using the signal fixed at T close, with unit/cash accounting."""
+    if not evals:
+        return _calc_perf_stats([100.0], [], cash_apy), 0.0
+    cash_daily = (1.0 + cash_apy) ** (1.0 / 252.0) - 1.0
+    first_w = max(0.0, min(1.0, weight_fn(evals[0])))
+    first_close = evals[0]["close"]
+    shares = 100.0 * first_w / first_close
+    cash = 100.0 * (1.0 - first_w)
+    navs = [100.0]
+    daily_rets = []
+    turnover = 0.0
+    for k in range(1, len(evals)):
+        prev = evals[k - 1]
+        ev = evals[k]
+        open_px = ev.get("open") if ev.get("open", 0.0) > 0 else prev["close"]
+        close_px = ev["close"] if ev["close"] > 0 else open_px
+        cash *= 1.0 + cash_daily
+        asset_open = shares * open_px
+        nav_open = asset_open + cash
+        target_w = max(0.0, min(1.0, weight_fn(prev)))
+        target_asset_open = target_w * nav_open
+        trade_value = abs(target_asset_open - asset_open)
+        cost_value = trade_value * switch_cost
+        nav_after_cost = nav_open - cost_value
+        shares = target_w * nav_after_cost / open_px
+        cash = (1.0 - target_w) * nav_after_cost
+        nav_close = shares * close_px + cash
+        turnover += trade_value / nav_open if nav_open > 0 else 0.0
+        daily_rets.append(nav_close / navs[-1] - 1.0)
+        navs.append(nav_close)
+    return _calc_perf_stats(navs, daily_rets, cash_apy), turnover
+
+
+def compute_warning_audit(bars, evals, start_idx, asset_role="MOMENTUM_TREND", switch_cost=0.0005, cash_apy=0.018):
+    """Audit warning recall with T-close signal -> T+1-open execution and a 20% holdout."""
+
     peaks, troughs = [], []
     for ie, ev in enumerate(evals):
         bi = start_idx + ie
@@ -1265,17 +1371,31 @@ def compute_warning_audit(bars, evals, start_idx):
         if any(x["trendScore"] >= 60 or x["regimeKey"] == "UPTREND" for x in w5):
             t_early += 1
 
-    bh, st = 100.0, 100.0
-    bhp, stp, bhd, std = 100.0, 100.0, 0.0, 0.0
-    for k in range(1, len(evals)):
-        r = evals[k]["close"] / evals[k - 1]["close"] - 1.0
-        w = pos_map.get(evals[k - 1]["regimeKey"], 0.45)
-        bh *= (1.0 + r)
-        st *= (1.0 + w * r)
-        bhp = max(bhp, bh)
-        stp = max(stp, st)
-        bhd = min(bhd, (bh / bhp - 1.0) * 100.0)
-        std = min(std, (st / stp - 1.0) * 100.0)
+    def _sim_slice(sub_evals):
+        bh, _ = _simulate_open_execution(sub_evals, lambda ev: 1.0, switch_cost, cash_apy)
+        st, turnover = _simulate_open_execution(sub_evals, lambda ev: ev["execWeight"], switch_cost, cash_apy)
+        if asset_role == "DIVIDEND_DEFENSE":
+            ema_fn = lambda ev: 1.0 if ev["close"] >= ev["ema60"] else 0.0
+        else:
+            ema_fn = lambda ev: 1.0 if ev["close"] >= ev["ema20"] else 0.0
+        ema, _ = _simulate_open_execution(sub_evals, ema_fn, switch_cost, cash_apy)
+        return bh, st, ema, round(turnover, 2)
+
+    bh_all, st_all, ema_all, turnover_all = _sim_slice(evals)
+    oos_idx = max(0, int(len(evals) * 0.8))
+    if len(evals) - oos_idx >= 15:
+        bh_oos, st_oos, _, _ = _sim_slice(evals[oos_idx:])
+        oos_start = evals[oos_idx]["date"]
+    else:
+        bh_oos, st_oos = bh_all, st_all
+        oos_start = evals[0]["date"]
+
+    mode_str = "DIVIDEND_DEFENSE" if asset_role == "DIVIDEND_DEFENSE" else "V8_UNIFIED_CAUSAL"
+    rule_desc = (
+        "红利防御锚：T日收盘≥EMA60则T+1开盘持有100%，低于EMA60降至50%；现金复利与5bp成本"
+        if asset_role == "DIVIDEND_DEFENSE"
+        else "T日收盘≥EMA20则T+1开盘持有100%，否则空仓；顶部盾因消融无增益已移除；现金复利与5bp成本"
+    )
 
     return {
         "majorPeaks": len(peaks),
@@ -1288,10 +1408,25 @@ def compute_warning_audit(bars, evals, start_idx):
         "troughRecallPct": round(t_hit / len(troughs) * 100.0, 1) if troughs else 100.0,
         "troughEarlyWarned": t_early,
         "troughEarlyPct": round(t_early / len(troughs) * 100.0, 1) if troughs else 100.0,
-        "bhReturnPct": round(bh - 100.0, 1),
-        "bhMaxDdPct": round(bhd, 1),
-        "v7ReturnPct": round(st - 100.0, 1),
-        "v7MaxDdPct": round(std, 1),
+        "bhReturnPct": bh_all["ret"],
+        "bhMaxDdPct": bh_all["maxDd"],
+        "v7ReturnPct": st_all["ret"],
+        "v7MaxDdPct": st_all["maxDd"],
+        "excessPct": round(st_all["ret"] - bh_all["ret"], 1),
+        "sharpe": st_all["sharpe"],
+        "calmar": st_all["calmar"],
+        "ema20OnlyReturnPct": ema_all["ret"],
+        "ema20OnlyMaxDdPct": ema_all["maxDd"],
+        "oos20StartDate": oos_start,
+        "oos20ReturnPct": st_oos["ret"],
+        "oos20BhReturnPct": bh_oos["ret"],
+        "oos20ExcessPct": round(st_oos["ret"] - bh_oos["ret"], 1),
+        "oos20MaxDdPct": st_oos["maxDd"],
+        "switchCostBp": round(switch_cost * 10000, 2),
+        "cashApyPct": round(cash_apy * 100, 3),
+        "executionRule": rule_desc,
+        "executionMode": mode_str,
+        "strategyTurnover": turnover_all,
         "_peaks": peaks,
         "_troughs": troughs,
     }
@@ -1360,12 +1495,15 @@ def extract_turning_examples(evals, code, audit):
 
 def run_backtest(bars, tech, code, ctx):
     start_idx = min(255, max(60, len(bars) // 5)) if len(bars) > 260 else 60
+    asset_role = ASSET_ROLE_MAP.get(code, "MOMENTUM_TREND")
+    dec = 2 if code == "000001.SS" else 3
     evals = []
     for i in range(start_idx, len(bars)):
         ev = evaluate_bar_dual(bars, tech, i, code, ctx)
         ev["f20"] = round((bars[i + 20]["close"] / bars[i]["close"] - 1.0) * 100.0, 2) if i + 20 < len(bars) else None
         ev["fmax20"] = round((max(x["high"] for x in bars[i + 1:i + 21]) / bars[i]["close"] - 1.0) * 100.0, 2) if i + 20 < len(bars) else None
         ev["fmin20"] = round((min(x["low"] for x in bars[i + 1:i + 21]) / bars[i]["close"] - 1.0) * 100.0, 2) if i + 20 < len(bars) else None
+        ev.update(compute_execution_target(ev, asset_role, dec))
         evals.append(ev)
 
     lat = evals[-1]
@@ -1393,7 +1531,7 @@ def run_backtest(bars, tech, code, ctx):
             "avgMin20d": round(sum(x["fmin20"] for x in v) / len(v), 2) if v else None,
         })
 
-    audit = compute_warning_audit(bars, evals, start_idx)
+    audit = compute_warning_audit(bars, evals, start_idx, asset_role=asset_role)
     examples = extract_turning_examples(evals, code, audit)
     audit.pop("_peaks", None)
     audit.pop("_troughs", None)
@@ -1406,12 +1544,339 @@ def run_backtest(bars, tech, code, ctx):
         "series": {
             "dates": [x["date"] for x in evals],
             "prices": [x["close"] for x in evals],
+            "opens": [x["open"] for x in evals],
+            "ema20": [x["ema20"] for x in evals],
+            "ema60": [x["ema60"] for x in evals],
+            "execWeights": [x["execWeight"] for x in evals],
             "trends": [x["trendScore"] for x in evals],
             "escapes": [x["escapeScore"] for x in evals],
             "regimes": [x["regimeKey"] for x in evals],
             "rsrs": [x["rsrs"] for x in evals],
             "cmf": [x["cmf"] for x in evals],
             "f20": [x["f20"] for x in evals],
+        },
+    }
+
+
+def _legacy_compute_portfolio_rotation_backtest_close(engines, etf_cards, switch_cost=0.0005, cash_apy=0.018):
+    """6-ETF multi-asset rotation backtest: Equal B&H vs V8->Cash vs V8->Bank Shield (512800)."""
+    codes_6 = ["588710", "588080", "512100", "515880", "512800", "562500"]
+    maps = {}
+    all_dates_set = set()
+    for c in codes_6:
+        ser = (engines.get(c) or {}).get("series") or {}
+        dts = ser.get("dates") or []
+        pxs = ser.get("prices") or []
+        ews = ser.get("execWeights") or []
+        e60s = ser.get("ema60") or []
+        escs = ser.get("escapes") or []
+        if not dts:
+            continue
+        mp = {}
+        for idx, dt in enumerate(dts):
+            mp[dt] = {
+                "close": pxs[idx],
+                "execW": ews[idx] if idx < len(ews) else 1.0,
+                "ema60": e60s[idx] if idx < len(e60s) else pxs[idx],
+                "esc": escs[idx] if idx < len(escs) else 30,
+            }
+            all_dates_set.add(dt)
+        maps[c] = mp
+
+    if "512800" not in maps:
+        return {}
+
+    # Anchor start when at least 5 of 6 ETFs have active engine series (typically 2022-12-26)
+    sorted_dates = [d for d in sorted(all_dates_set) if sum(1 for c in codes_6 if d in maps.get(c, {})) >= 5]
+    if len(sorted_dates) < 20:
+        return {}
+
+    cash_daily = cash_apy / 252.0
+    bh_nav, cash_nav, bank_nav = [100.0], [100.0], [100.0]
+    bh_rets, cash_rets, bank_rets = [], [], []
+    prev_w_bh, prev_w_cash, prev_w_bank = {}, {}, {}
+
+    for i in range(len(sorted_dates)):
+        d = sorted_dates[i]
+        active = [c for c in codes_6 if d in maps[c]]
+        if i == 0:
+            base = 1.0 / len(active)
+            prev_w_bh = {c: base for c in active}
+            prev_w_cash = {c: base * maps[c][d]["execW"] for c in active}
+            idle0 = sum(base * (1.0 - maps[c][d]["execW"]) for c in active if c != "512800")
+            bank_ok0 = (maps["512800"][d]["close"] >= maps["512800"][d]["ema60"]) and (maps["512800"][d]["esc"] < 65)
+            prev_w_bank = dict(prev_w_cash)
+            if bank_ok0:
+                prev_w_bank["512800"] = prev_w_bank.get("512800", 0.0) + 0.5 * idle0
+            continue
+
+        d_prev = sorted_dates[i - 1]
+        pair_active = [c for c in codes_6 if d in maps[c] and d_prev in maps[c]]
+        if not pair_active:
+            bh_nav.append(bh_nav[-1])
+            cash_nav.append(cash_nav[-1])
+            bank_nav.append(bank_nav[-1])
+            bh_rets.append(0.0)
+            cash_rets.append(0.0)
+            bank_rets.append(0.0)
+            continue
+
+        base = 1.0 / len(pair_active)
+        w_bh = {c: base for c in pair_active}
+        w_cash = {c: base * maps[c][d_prev]["execW"] for c in pair_active}
+        idle = sum(base * (1.0 - maps[c][d_prev]["execW"]) for c in pair_active if c != "512800")
+        bank_prev = maps.get("512800", {}).get(d_prev)
+        bank_ok = bool(bank_prev and bank_prev["close"] >= bank_prev["ema60"] and bank_prev["esc"] < 65 and "512800" in pair_active)
+        w_bank = dict(w_cash)
+        if bank_ok:
+            w_bank["512800"] = w_bank.get("512800", 0.0) + 0.5 * idle
+
+        def _step(w_now, prev_w_map, nav_list, rets_list, cost_mult=1.0):
+            r_port = 0.0
+            sum_w = 0.0
+            for c in pair_active:
+                wc = w_now.get(c, 0.0)
+                sum_w += wc
+                r_port += wc * (maps[c][d]["close"] / maps[c][d_prev]["close"] - 1.0)
+            cash_w = max(0.0, 1.0 - sum_w)
+            turn = sum(abs(w_now.get(c, 0.0) - prev_w_map.get(c, 0.0)) for c in set(w_now) | set(prev_w_map))
+            net_r = r_port + cash_w * cash_daily - turn * switch_cost * cost_mult
+            rets_list.append(net_r)
+            nav_list.append(nav_list[-1] * (1.0 + net_r))
+            return dict(w_now)
+
+        # Equal-weight B&H holds static passive weights (no active timing churn)
+        r_bh_day = sum(w_bh[c] * (maps[c][d]["close"] / maps[c][d_prev]["close"] - 1.0) for c in pair_active)
+        bh_rets.append(r_bh_day)
+        bh_nav.append(bh_nav[-1] * (1.0 + r_bh_day))
+        prev_w_bh = dict(w_bh)
+
+        prev_w_cash = _step(w_cash, prev_w_cash, cash_nav, cash_rets)
+        prev_w_bank = _step(w_bank, prev_w_bank, bank_nav, bank_rets)
+
+    # Today's live allocation weights (for next-day portfolio positioning)
+    lat_map = {c: (engines.get(c) or {}).get("latest") or {} for c in codes_6}
+    avail = [c for c in codes_6 if lat_map.get(c)]
+    n_avail = max(1, len(avail))
+    base_now = 1.0 / n_avail
+    w_now_cash = {c: base_now * lat_map[c].get("execWeight", 0.0) for c in avail}
+    idle_now = sum(base_now * (1.0 - lat_map[c].get("execWeight", 0.0)) for c in avail if c != "512800")
+    l512 = lat_map.get("512800", {})
+    bank_shield_on = bool(l512 and l512.get("close", 0.0) >= l512.get("ema60", 1e9) and l512.get("escapeScore", 100) < 65)
+    w_now_bank = dict(w_now_cash)
+    if bank_shield_on and "512800" in w_now_bank:
+        w_now_bank["512800"] += 0.5 * idle_now
+
+    today_weights = {}
+    for c in avail:
+        today_weights[c] = {
+            "short": etf_cards.get(c, {}).get("short", c),
+            "cashModePct": round(w_now_cash.get(c, 0.0) * 100.0, 1),
+            "bankShieldPct": round(w_now_bank.get(c, 0.0) * 100.0, 1),
+            "execWeightPct": round(lat_map[c].get("execWeight", 0.0) * 100.0, 0),
+        }
+    cash_rem_cash = round(max(0.0, 1.0 - sum(w_now_cash.values())) * 100.0, 1)
+    cash_rem_bank = round(max(0.0, 1.0 - sum(w_now_bank.values())) * 100.0, 1)
+
+    return {
+        "startDate": sorted_dates[0],
+        "endDate": sorted_dates[-1],
+        "days": len(sorted_dates),
+        "switchCostBp": round(switch_cost * 10000, 2),
+        "cashApyPct": round(cash_apy * 100, 3),
+        "bankShieldActive": bank_shield_on,
+        "strategies": {
+            "equalBh": _calc_perf_stats(bh_nav, bh_rets),
+            "rotCash": _calc_perf_stats(cash_nav, cash_rets),
+            "rotBankShield": _calc_perf_stats(bank_nav, bank_rets),
+        },
+        "series": {
+            "dates": sorted_dates,
+            "eqBhNav": [round(x, 2) for x in bh_nav],
+            "rotCashNav": [round(x, 2) for x in cash_nav],
+            "rotBankShieldNav": [round(x, 2) for x in bank_nav],
+        },
+        "todayWeights": {
+            "items": today_weights,
+            "cashPctOnly": cash_rem_cash,
+            "cashPctBankShield": cash_rem_bank,
+        },
+    }
+
+
+def compute_portfolio_rotation_backtest(engines, etf_cards, switch_cost=0.0005, cash_apy=0.018):
+    """T-close signal -> T+1-open fills with actual shares, cash and weight drift."""
+    codes_6 = ["588710", "588080", "512100", "515880", "512800", "562500"]
+    maps = {}
+    all_dates_set = set()
+    for code in codes_6:
+        ser = (engines.get(code) or {}).get("series") or {}
+        dts, pxs = ser.get("dates") or [], ser.get("prices") or []
+        opens = ser.get("opens") or []
+        ews = ser.get("execWeights") or []
+        e20s, e60s, escs = ser.get("ema20") or [], ser.get("ema60") or [], ser.get("escapes") or []
+        mp = {}
+        for idx, dt in enumerate(dts):
+            close = pxs[idx]
+            mp[dt] = {
+                "open": opens[idx] if idx < len(opens) and opens[idx] > 0 else close,
+                "close": close,
+                "execW": ews[idx] if idx < len(ews) else 1.0,
+                "ema20": e20s[idx] if idx < len(e20s) else close,
+                "ema60": e60s[idx] if idx < len(e60s) else close,
+                "esc": escs[idx] if idx < len(escs) else 30,
+            }
+            all_dates_set.add(dt)
+        if mp:
+            maps[code] = mp
+    if "512800" not in maps:
+        return {}
+
+    sorted_dates = [d for d in sorted(all_dates_set) if sum(1 for c in codes_6 if d in maps.get(c, {})) >= 5]
+    if len(sorted_dates) < 20:
+        return {}
+    cash_daily = (1.0 + cash_apy) ** (1.0 / 252.0) - 1.0
+
+    def rotation_weights(mode, active, d_prev):
+        base = 1.0 / len(active)
+        if mode == "equalRebalanced":
+            return {c: base for c in active}
+        w = {}
+        for c in active:
+            sig = maps[c][d_prev]
+            if mode == "emaCash":
+                # Same EMA60 bank role; only the momentum top shield is removed.
+                ew = sig["execW"] if c == "512800" else (1.0 if sig["close"] >= sig["ema20"] else 0.0)
+            else:
+                ew = sig["execW"]
+            w[c] = base * ew
+        if mode != "rotBankShield" or "512800" not in active:
+            return w
+        idle = sum(base * (1.0 - maps[c][d_prev]["execW"]) for c in active if c != "512800")
+        bank = maps["512800"][d_prev]
+        bank_ok = bank["close"] >= bank["ema60"] * 1.005 and bank["esc"] < 65
+        if bank_ok:
+            transfer = min(0.5 * idle, max(0.0, 0.35 - w.get("512800", 0.0)))
+            w["512800"] = w.get("512800", 0.0) + transfer
+        return w
+
+    def run(mode):
+        first = sorted_dates[0]
+        active0 = [c for c in codes_6 if c in maps and first in maps[c]]
+        if mode in ("equalBh", "equalRebalanced"):
+            target0 = {c: 1.0 / len(active0) for c in active0}
+        else:
+            target0 = rotation_weights(mode, active0, first)
+        invested0 = sum(target0.values())
+        shares = {c: 100.0 * target0[c] / maps[c][first]["close"] for c in active0}
+        cash = 100.0 * (1.0 - invested0)
+        navs, rets = [100.0], []
+        turnover = 0.0
+        max_bank_w = 0.0
+        prev_active = set(active0)
+        for i in range(1, len(sorted_dates)):
+            dt, d_prev = sorted_dates[i], sorted_dates[i - 1]
+            pair_active = [c for c in codes_6 if dt in maps[c] and d_prev in maps[c]]
+            if not pair_active:
+                navs.append(navs[-1])
+                rets.append(0.0)
+                continue
+            cash *= 1.0 + cash_daily
+            open_values = {c: shares.get(c, 0.0) * maps[c][dt]["open"] for c in pair_active}
+            nav_open = sum(open_values.values()) + cash
+            active_now = set(pair_active)
+            needs_universe_reset = active_now != prev_active
+            if mode == "equalBh" and not needs_universe_reset:
+                trade_value = 0.0
+            else:
+                if mode in ("equalBh", "equalRebalanced"):
+                    target = {c: 1.0 / len(pair_active) for c in pair_active}
+                else:
+                    target = rotation_weights(mode, pair_active, d_prev)
+                target_values = {c: target[c] * nav_open for c in pair_active}
+                trade_value = sum(abs(target_values[c] - open_values[c]) for c in pair_active)
+                cost_value = trade_value * switch_cost
+                nav_after = nav_open - cost_value
+                shares = {c: target[c] * nav_after / maps[c][dt]["open"] for c in pair_active}
+                cash = (1.0 - sum(target.values())) * nav_after
+                if mode == "rotBankShield":
+                    max_bank_w = max(max_bank_w, target.get("512800", 0.0))
+            nav_close = sum(shares.get(c, 0.0) * maps[c][dt]["close"] for c in pair_active) + cash
+            turnover += trade_value / nav_open if nav_open > 0 else 0.0
+            rets.append(nav_close / navs[-1] - 1.0)
+            navs.append(nav_close)
+            prev_active = active_now
+        return navs, rets, turnover, max_bank_w
+
+    results = {}
+    for mode in ("equalBh", "equalRebalanced", "emaCash", "rotCash", "rotBankShield"):
+        navs, rets, turnover, max_bank_w = run(mode)
+        st = _calc_perf_stats(navs, rets, cash_apy)
+        st["turnover"] = round(turnover, 2)
+        results[mode] = {"stats": st, "navs": navs, "maxBankW": max_bank_w}
+
+    def slice_stats(navs, start):
+        vals = [100.0]
+        for i in range(start + 1, len(navs)):
+            vals.append(vals[-1] * navs[i] / navs[i - 1])
+        rets = [vals[i] / vals[i - 1] - 1.0 for i in range(1, len(vals))]
+        return _calc_perf_stats(vals, rets, cash_apy)
+
+    common_idx = next(i for i, d in enumerate(sorted_dates) if all(d in maps[c] for c in codes_6))
+    oos_idx = int(len(sorted_dates) * 0.8)
+    common_stats = {mode: slice_stats(v["navs"], common_idx) for mode, v in results.items()}
+    oos_stats = {mode: slice_stats(v["navs"], oos_idx) for mode, v in results.items()}
+
+    lat_map = {c: (engines.get(c) or {}).get("latest") or {} for c in codes_6}
+    avail = [c for c in codes_6 if lat_map.get(c)]
+    base_now = 1.0 / max(1, len(avail))
+    w_now_cash = {c: base_now * lat_map[c].get("execWeight", 0.0) for c in avail}
+    idle_now = sum(base_now * (1.0 - lat_map[c].get("execWeight", 0.0)) for c in avail if c != "512800")
+    l512 = lat_map.get("512800", {})
+    bank_shield_on = bool(l512 and l512.get("close", 0.0) >= l512.get("ema60", 1e9) * 1.005 and l512.get("escapeScore", 100) < 65)
+    w_now_bank = dict(w_now_cash)
+    if bank_shield_on and "512800" in w_now_bank:
+        transfer = min(0.5 * idle_now, max(0.0, 0.35 - w_now_bank["512800"]))
+        w_now_bank["512800"] += transfer
+
+    today_weights = {
+        c: {
+            "short": etf_cards.get(c, {}).get("short", c),
+            "cashModePct": round(w_now_cash.get(c, 0.0) * 100.0, 1),
+            "bankShieldPct": round(w_now_bank.get(c, 0.0) * 100.0, 1),
+            "execWeightPct": round(lat_map[c].get("execWeight", 0.0) * 100.0, 0),
+        } for c in avail
+    }
+    return {
+        "startDate": sorted_dates[0],
+        "endDate": sorted_dates[-1],
+        "days": len(sorted_dates),
+        "commonStartDate": sorted_dates[common_idx],
+        "commonDays": len(sorted_dates) - common_idx,
+        "executionTiming": "T日收盘信号 -> T+1开盘成交",
+        "universeRule": "至少5只启动；固定份额基准仅在新增标的首次进入时等权纳入一次，之后份额漂移",
+        "switchCostBp": round(switch_cost * 10000, 2),
+        "cashApyPct": round(cash_apy * 100, 3),
+        "bankShieldActive": bank_shield_on,
+        "bankCapPct": 35.0,
+        "bankShieldBufferPct": 0.5,
+        "maxBankWeightPct": round(results["rotBankShield"]["maxBankW"] * 100.0, 1),
+        "strategies": {mode: v["stats"] for mode, v in results.items()},
+        "commonStrategies": common_stats,
+        "oos20StartDate": sorted_dates[oos_idx],
+        "oos20Strategies": oos_stats,
+        "series": {
+            "dates": sorted_dates,
+            "eqBhNav": [round(x, 2) for x in results["equalBh"]["navs"]],
+            "eqRebalancedNav": [round(x, 2) for x in results["equalRebalanced"]["navs"]],
+            "emaCashNav": [round(x, 2) for x in results["emaCash"]["navs"]],
+            "rotCashNav": [round(x, 2) for x in results["rotCash"]["navs"]],
+            "rotBankShieldNav": [round(x, 2) for x in results["rotBankShield"]["navs"]],
+        },
+        "todayWeights": {
+            "items": today_weights,
+            "cashPctOnly": round(max(0.0, 1.0 - sum(w_now_cash.values())) * 100.0, 1),
+            "cashPctBankShield": round(max(0.0, 1.0 - sum(w_now_bank.values())) * 100.0, 1),
         },
     }
 
@@ -1483,11 +1948,14 @@ def build_daily_conclusions_and_rules(obs_date, etf_cards, engines, board_data, 
         d_es = lat.get("deltaEscape", 0)
         cs = constituent_summary.get(c)
         cs_txt = f" 成分股{cs['above20Count']}/{cs['total']}只站稳20日线（{cs['resonanceLabel']}）。" if cs else "（宽基指数不单列个股，结合行业扩散与基差评估。）"
+        exec_pct = int(round(lat.get("execWeight", 0.0) * 100))
+        trig_px = lat.get("triggerPrice", "--")
+        trig_buf = lat.get("triggerBufferPct", 0.0)
         etf_conclusions[c] = (
             f"【{c} {card.get('short', '')}】收盘 {px}（{card.get('pct', lat['pct']):+.2f}%），处于「{zone}」。"
             f"趋势分 {lat['trendScore']}（较上日 {d_tr:+d}）/ 风险分 {lat['escapeScore']}（较上日 {d_es:+d}），判定：{lat['regimeLabel']}。"
             f"前瞻读数：RSRS {lat['rsrs']:+.2f}、CMF {lat['cmf']:+.2f}、Bias20Z {lat['bias20Z']:+.2f}σ、KDJ_J {lat['kdjJ']}、TD上/下 {lat['tdUp']}/{lat['tdDn']}，触发「{lat['earlyWarningTag']}」。{cs_txt}"
-            f" 操作纲领：{lat['tieVerdict']}"
+            f" 严格执行目标仓位 {exec_pct}%（{lat.get('execReason', '--')}；关键均线触发位 {trig_px}，安全垫 {trig_buf:+.2f}%）。操作纲领：{lat['tieVerdict']}"
         )
 
     # Classic rules + live daily matching
@@ -2046,8 +2514,10 @@ def main():
         "ntBoost": round(nt_boost, 2),
     }
 
+    portfolio_backtest = compute_portfolio_rotation_backtest(engines, etf_cards)
+
     payload = {
-        "schemaVersion": "dual-monitor-v7.1",
+        "schemaVersion": "dual-monitor-v8.1",
         "updatedAt": now_bjt.strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "obsDate": obs_date,
         "sourceLabel": f"全自动实盘同步 ({now_bjt.strftime('%Y-%m-%d %H:%M')} BJT)",
@@ -2062,6 +2532,7 @@ def main():
         "nationalTeam": nt_obj,
         "engines": engines,
         "warningAudit": warning_audit,
+        "portfolioBacktest": portfolio_backtest,
         "examples": examples_all,
         "dailyConclusions": daily_conclusions,
         "classicConclusions": classic_rules,
@@ -2097,8 +2568,16 @@ def main():
             continue
         print(
             f"  => {c:9s} | 价={l['close']} ({l['pct']:+.2f}%) | 趋势={l['trendScore']}({l['deltaTrend']:+d}) | 风险={l['escapeScore']}({l['deltaEscape']:+d}) "
-            f"| RSRS={l['rsrs']:+.2f} | Z20={l['bias20Z']:+.2f}σ | {l['earlyWarningTag']} | {l['regimeLabel']} "
-            f"| Audit: Peak={au.get('peakWarned')}/{au.get('majorPeaks')}({au.get('peakRecallPct')}%) Trough={au.get('troughWarned')}/{au.get('majorTroughs')}({au.get('troughRecallPct')}%)"
+            f"| ExecW={int(round(l['execWeight']*100))}% (Trig={l['triggerPrice']}, {l['triggerBufferPct']:+.2f}%) "
+            f"| {l['regimeLabel']} | ALL {au.get('v7ReturnPct')}% vs BH {au.get('bhReturnPct')}% (Sh={au.get('sharpe')}, OOS20={au.get('oos20ExcessPct'):+.1f}pp)"
+        )
+    if portfolio_backtest:
+        ps = portfolio_backtest["strategies"]
+        print(
+            f"  [6-ETF Portfolio {portfolio_backtest['startDate']}~{portfolio_backtest['endDate']}, {portfolio_backtest['days']}d] "
+            f"EqBH={ps['equalBh']['ret']}% (DD {ps['equalBh']['maxDd']}%) | "
+            f"V8->Cash={ps['rotCash']['ret']}% (DD {ps['rotCash']['maxDd']}%) | "
+            f"V8->BankShield={ps['rotBankShield']['ret']}% (DD {ps['rotBankShield']['maxDd']}%)"
         )
 
 
