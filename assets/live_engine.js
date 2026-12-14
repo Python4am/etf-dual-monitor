@@ -644,7 +644,7 @@
     else if (zqChg20Bp <= -15) sMacro += 10;
     if (vixCooling) sMacro += 22;
     else if (vixSpike) sMacro -= 20;
-    if (['588710', '588080', '515880', '562500'].includes(code)) {
+    if (['588710', '588080', '515880', '562500', '588200', '159732', '159915', '159869'].includes(code)) {
       if (soxRet5 > 3.0) sMacro += 12;
       else if (soxRet5 < -6.0) sMacro -= 12;
     }
@@ -789,7 +789,7 @@
       date: d, open: roundN(o, 3), close: roundN(c, 3), high: roundN(hi, 3), low: roundN(lo, 3),
       pct: roundN(dayRet, 2),
       amtYi: roundN(b.amt / 1e8, 2),
-      ema5: roundN(e5, 3), ema10: roundN(e10, 3), ema20: roundN(e20, 3), ema60: roundN(e60, 3), ema250: roundN(e250, 3),
+      ema5: roundN(e5, 3), ema10: roundN(e10, 3), ema20: roundN(e20, 3), ema60: roundN(e60, 3), ema120: roundN(e120, 3), ema250: roundN(e250, 3),
       adx: roundN(adx, 1), pdi: roundN(pdi, 1), ndi: roundN(ndi, 1),
       bias20: roundN(b20, 2), bias20Z: roundN(b20Z, 2), bias60Z: roundN(b60Z, 2),
       macdDif: roundN(dif, 4), macdHist: roundN(mh, 4), rsi14: roundN(rsi, 1),
@@ -811,46 +811,154 @@
   }
 
   const ASSET_ROLE_MAP = {
-    '588710': 'MOMENTUM_TREND',
-    '588080': 'MOMENTUM_TREND',
-    '512100': 'MOMENTUM_TREND',
-    '515880': 'MOMENTUM_TREND',
     '512800': 'DIVIDEND_DEFENSE',
-    '562500': 'MOMENTUM_TREND',
+    '159611': 'DIVIDEND_DEFENSE',
     '000001.SS': 'MOMENTUM_TREND',
   };
 
-  function computeExecutionTargetJs(ev, code) {
+  const STRATEGY_PROFILE_MAP = {
+    '588710': 'MOMENTUM_LEADER',
+    '515880': 'MOMENTUM_LEADER',
+    '588080': 'MOMENTUM_LEADER',
+    '562500': 'MOMENTUM_LEADER',
+    '512100': 'MOMENTUM_LEADER',
+    '000001.SS': 'MOMENTUM_LEADER',
+    '588200': 'FAST_PULSE_EMA10',
+    '159732': 'FAST_PULSE_EMA10',
+    '159915': 'MID_TREND_SMOOTH',
+    '159326': 'MID_TREND_SMOOTH',
+    '159869': 'MID_TREND_SMOOTH',
+    '512400': 'CYCLICAL_MEAN_REV',
+    '159570': 'CYCLICAL_MEAN_REV',
+    '512880': 'CYCLICAL_MEAN_REV',
+    '512800': 'DIVIDEND_VALUE',
+    '159611': 'DIVIDEND_VALUE',
+  };
+
+  const STRATEGY_PROFILE_META = {
+    MOMENTUM_LEADER: { label: '动量主升分级', shortTag: '动量主升', triggerLabel: 'EMA20趋势线' },
+    FAST_PULSE_EMA10: { label: '十日快脉冲', shortTag: '十日快脉', triggerLabel: 'EMA10快线' },
+    MID_TREND_SMOOTH: { label: '中周期平滑趋势', shortTag: '中周平滑', triggerLabel: 'EMA60生命线' },
+    CYCLICAL_MEAN_REV: { label: '周期均值回归', shortTag: '均值回归', triggerLabel: 'EMA60/乖离带' },
+    DIVIDEND_VALUE: { label: '红利价值区间', shortTag: '红利价值', triggerLabel: 'EMA60价值锚' },
+  };
+
+  function getSym(code, etfCards) {
+    if (code === '000001.SS') return 'sh000001';
+    if (code === '510300') return 'sh510300';
+    const pfx = etfCards?.[code]?.prefix || ((code.startsWith('15') || code.startsWith('16')) ? 'sz' : 'sh');
+    return `${pfx}${code}`;
+  }
+
+  function computeExecutionTargetJs(ev, code, etfCards) {
     if (!ev) return {};
-    const assetRole = ASSET_ROLE_MAP[code] || 'MOMENTUM_TREND';
+    const assetRole = etfCards?.[code]?.assetRole || ASSET_ROLE_MAP[code] || 'MOMENTUM_TREND';
+    const strategyProfile = etfCards?.[code]?.strategyProfile || STRATEGY_PROFILE_MAP[code] || 'MOMENTUM_LEADER';
+    const meta = STRATEGY_PROFILE_META[strategyProfile] || STRATEGY_PROFILE_META.MOMENTUM_LEADER;
     const dec = code === '000001.SS' ? 2 : 3;
     const c = ev.close;
+    const e10 = ev.ema10 || ev.ema20;
     const e20 = ev.ema20;
     const e60 = ev.ema60;
-    if (assetRole === 'DIVIDEND_DEFENSE') {
-      const trig = roundN(e60 || e20, dec);
-      const buf = trig > 0 ? roundN((c / trig - 1.0) * 100.0, 2) : 0.0;
-      const defensiveW = c >= e60 ? 1.0 : 0.5;
-      return {
-        assetRole,
-        execWeight: defensiveW,
-        execReason: defensiveW === 1.0 ? '红利防御底仓 · 站稳EMA60持有' : '低于EMA60 · 降至50%观察仓',
-        triggerPrice: trig,
-        triggerBufferPct: buf,
-      };
+    const e120 = ev.ema120 || e60;
+    const e250 = ev.ema250 || e120;
+    const b20 = ev.bias20;
+    const ts = ev.trendScore;
+    const es = ev.escapeScore;
+
+    let w = 0.0;
+    let reason = '';
+    let trigPx = e20;
+
+    if (strategyProfile === 'FAST_PULSE_EMA10') {
+      trigPx = e10;
+      if (c >= e10) {
+        if (b20 >= 14.0 && es >= 72) { w = 0.70; reason = '十日快脉过热 · 止盈锁利降至70%'; }
+        else if (c >= e20) { w = 1.00; reason = '站稳EMA10与EMA20 · 100%快攻满仓'; }
+        else { w = 0.75; reason = '率先收复EMA10快线 · 75%先手仓'; }
+      } else {
+        if (c >= e60 && es < 55) { w = 0.35; reason = '跌破EMA10但守住EMA60 · 留35%观察仓'; }
+        else if (b20 <= -8.0 && es < 42) { w = 0.25; reason = '深度超跌触发低险探针 · 25%试仓'; }
+        else { w = 0.00; reason = '失守EMA10快线防线 · 空仓转1.8%货币'; }
+      }
+    } else if (strategyProfile === 'MID_TREND_SMOOTH') {
+      trigPx = e60;
+      if (c >= e60) {
+        if (b20 >= 12.0 && es >= 68) { w = 0.60; reason = '中周期偏离过热 · 兑现利润至60%'; }
+        else if (c >= e20) { w = 1.00; reason = '双均线多头共振 · 100%趋势持有'; }
+        else if (es < 58) { w = 0.70; reason = '回踩EMA60生命线支撑 · 保持70%底仓'; }
+        else { w = 0.40; reason = 'EMA60上方但风险偏高 · 控仓至40%'; }
+      } else {
+        if (c >= e20 && es < 55) {
+          w = ts >= 50 ? 0.60 : 0.45;
+          reason = `站上EMA20筑底修复 · ${Math.round(w * 100)}%过渡试仓`;
+        } else if (c >= e120 && b20 <= -5.5 && es < 42) {
+          w = 0.25; reason = '超跌靠拢半年线低险 · 25%左侧底仓';
+        } else {
+          w = 0.00; reason = '位于EMA60与EMA20下方 · 空仓防御';
+        }
+      }
+    } else if (strategyProfile === 'CYCLICAL_MEAN_REV') {
+      trigPx = e60;
+      if (b20 >= 9.0 || (b20 >= 6.5 && es >= 65)) {
+        if (c >= e60) { w = 0.45; reason = '周期脉冲正乖离过高 · 逢高减仓锁利至45%'; }
+        else { w = 0.15; reason = '弱势区急涨偏离 · 降至15%轻仓'; }
+      } else if (b20 <= -6.5 && es < 48) {
+        w = 1.00; reason = '深度负乖离超跌黄金带 · 100%逆向低吸';
+      } else if (b20 <= -3.0 && es < 54) {
+        if (c >= e120) { w = 0.85; reason = '强势区负乖离回调低吸 · 85%建仓'; }
+        else { w = 0.65; reason = '弱势区负乖离回调低吸 · 65%试仓'; }
+      } else if (c >= e60) {
+        if (b20 < 4.5) { w = 0.85; reason = '周期景气延续且乖离健康 · 85%持有'; }
+        else { w = 0.60; reason = '站稳EMA60但正乖离偏宽 · 保留60%'; }
+      } else if (c >= e20 && es < 58) {
+        w = 0.55; reason = '收复EMA20且风险可控 · 55%波段跟踪';
+      } else if (c >= e250 && es < 45) {
+        w = 0.25; reason = '年线之上低险整固 · 25%观察底仓';
+      } else {
+        w = 0.00; reason = '周期弱势且未入低吸带 · 空仓等待赔率';
+      }
+    } else if (strategyProfile === 'DIVIDEND_VALUE') {
+      trigPx = e60;
+      if (b20 >= 6.0 || (b20 >= 4.0 && es >= 65)) {
+        w = 0.45; reason = '红利短线拥挤急涨 · 逢高止盈降至45%';
+      } else if (b20 <= -2.5) {
+        w = 1.00; reason = '股息率支撑回调到位 · 100%加满低吸';
+      } else if (c < e20 && es < 55) {
+        if (c >= e60) { w = 0.90; reason = '温和回踩EMA20但守EMA60 · 90%核心底仓'; }
+        else { w = 0.75; reason = '温和回踩至价值区间 · 75%高股息底仓'; }
+      } else if (c >= e60) {
+        if (b20 < 3.5) { w = 1.00; reason = '稳健红利多头通道 · 100%核心持有'; }
+        else { w = 0.80; reason = '站稳EMA60偏强 · 80%均衡持有'; }
+      } else if (c >= e250) {
+        w = 0.70; reason = '年线之上防守区间 · 70%底仓控波动';
+      } else {
+        w = 0.50; reason = '低于年线红利区间 · 保持50%最小观察底仓';
+      }
+    } else {
+      trigPx = e20;
+      if (c >= e20) {
+        if (b20 >= 14.0 && es >= 70) { w = 0.70; reason = '主升正乖离极端过热 · 锁利减仓至70%'; }
+        else if (b20 >= 10.0 && es >= 62) { w = 0.85; reason = '正乖离偏热警戒 · 轻度减仓至85%'; }
+        else if (c >= e60 || ts >= 60) { w = 1.00; reason = '站稳EMA20趋势主升 · 100%满仓跟随'; }
+        else { w = 0.75; reason = '收复EMA20但距EMA60承压 · 75%修复进攻'; }
+      } else {
+        if (c >= e60 && es < 50 && ts >= 50) { w = 0.35; reason = '跌破EMA20但守EMA60支撑 · 留35%底仓'; }
+        else if (b20 <= -7.5 && es < 42 && c >= e120) { w = 0.25; reason = '急跌超卖低险靠拢半年线 · 25%左侧试仓'; }
+        else { w = 0.00; reason = '跌破EMA20防线 · 空仓避险转1.8%货币'; }
+      }
     }
-    const trig = roundN(e20 || c, dec);
+
+    const trig = roundN(trigPx || c, dec);
     const buf = trig > 0 ? roundN((c / trig - 1.0) * 100.0, 2) : 0.0;
-    let w = 1.0;
-    let reason = '站稳EMA20趋势线上方 · 满仓持有';
-    if (c < e20) {
-      w = 0.0;
-      reason = '跌破EMA20防线 · 空仓避险/切入红利盾';
-    }
     return {
+      strategyProfile,
+      strategyProfileLabel: meta.label,
+      strategyShortTag: meta.shortTag,
       assetRole,
       execWeight: w,
       execReason: reason,
+      triggerLabel: meta.triggerLabel,
       triggerPrice: trig,
       triggerBufferPct: buf,
     };
@@ -909,10 +1017,11 @@
     const nt = appData.nationalTeam || {};
     const constituentSummary = appData.constituentSummary || {};
 
-    const codes6 = ['588710', '588080', '512100', '515880', '512800', '562500'].filter(c => engines[c]?.latest);
-    const allCodes = ['588710', '588080', '512100', '515880', '512800', '562500', '000001.SS'];
-    const sortedByTrend = [...codes6].sort((a, b) => (engines[b].latest.trendScore || 0) - (engines[a].latest.trendScore || 0));
-    const sortedByRisk = [...codes6].sort((a, b) => (engines[b].latest.escapeScore || 0) - (engines[a].latest.escapeScore || 0));
+    const dynEtfCodes = Object.keys(etfCards).filter(c => c !== '000001.SS' && engines[c]?.latest);
+    const codesEtf = dynEtfCodes.length ? dynEtfCodes : ['588710', '588080', '512100', '515880', '512800', '562500'].filter(c => engines[c]?.latest);
+    const allCodes = [...codesEtf, ...(engines['000001.SS']?.latest ? ['000001.SS'] : [])];
+    const sortedByTrend = [...codesEtf].sort((a, b) => (engines[b].latest.trendScore || 0) - (engines[a].latest.trendScore || 0));
+    const sortedByRisk = [...codesEtf].sort((a, b) => (engines[b].latest.escapeScore || 0) - (engines[a].latest.escapeScore || 0));
     const leaderC = sortedByTrend[0];
     const topRiskC = sortedByRisk[0];
 
@@ -939,7 +1048,7 @@
       `上证 ${ssL.close ?? '--'} 点（${ssL.regimeLabel ?? '--'}），49行业扩散度 ${bPct ?? '--'}%。`;
     if (leaderC && topRiskC) {
       const lL = engines[leaderC].latest, rL = engines[topRiskC].latest;
-      marketSummary += `6只追踪ETF中，趋势最强为 ${leaderC} ${etfCards[leaderC]?.short}（趋势${lL.trendScore}/风险${lL.escapeScore}），` +
+      marketSummary += `${codesEtf.length}只追踪ETF中，趋势最强为 ${leaderC} ${etfCards[leaderC]?.short}（趋势${lL.trendScore}/风险${lL.escapeScore}），` +
         `风险最高为 ${topRiskC} ${etfCards[topRiskC]?.short}（趋势${rL.trendScore}/风险${rL.escapeScore}，${rL.earlyWarningTag}）。`;
     }
     marketSummary += `外部美债10Y ${macro.us10y ?? '--'}%、VIX ${macro.vix ?? '--'}（${frLbl}），国家队/宽基承接综合 ${ntS} 分` +
@@ -960,18 +1069,18 @@
       const trigPx = lat.triggerPrice ?? '--';
       const trigBuf = lat.triggerBufferPct ?? 0;
       etfConclusions[c] =
-        `【${c} ${card.short || ''}】现价 ${px}（${pctVal >= 0 ? '+' : ''}${Number(pctVal).toFixed(2)}%），处于「${zone}」。` +
+        `【${c} ${card.short || ''}｜${lat.strategyShortTag || '动量主升'}】现价 ${px}（${pctVal >= 0 ? '+' : ''}${Number(pctVal).toFixed(2)}%），处于「${zone}」。` +
         `趋势分 ${lat.trendScore}（较上日 ${dTr >= 0 ? '+' : ''}${dTr}）/ 风险分 ${lat.escapeScore}（较上日 ${dEs >= 0 ? '+' : ''}${dEs}），判定：${lat.regimeLabel}。` +
         `前瞻读数：RSRS ${lat.rsrs >= 0 ? '+' : ''}${lat.rsrs}、CMF ${lat.cmf >= 0 ? '+' : ''}${lat.cmf}、Bias20Z ${lat.bias20Z >= 0 ? '+' : ''}${lat.bias20Z}σ、KDJ_J ${lat.kdjJ}、TD上/下 ${lat.tdUp}/${lat.tdDn}，触发「${lat.earlyWarningTag}」。${csTxt} ` +
-        `严格执行目标仓位 ${execPct}%（${lat.execReason || '--'}；关键均线触发位 ${trigPx}，安全垫 ${trigBuf >= 0 ? '+' : ''}${Number(trigBuf).toFixed(2)}%）。操作纲领：${lat.tieVerdict}`;
+        `独立分级目标仓位 ${execPct}%（${lat.execReason || '--'}；关键均线 ${lat.triggerLabel || '参考位'}=${trigPx}，安全垫 ${trigBuf >= 0 ? '+' : ''}${Number(trigBuf).toFixed(2)}%）。操作纲领：${lat.tieVerdict}`;
     });
 
-    const highBlow = codes6.filter(c => engines[c].latest.topWarnPulse);
-    const overheatC = codes6.filter(c => engines[c].latest.bias20Z >= 1.6);
-    const bullRide = codes6.filter(c => engines[c].latest.regimeKey === 'UPTREND' && engines[c].latest.close > engines[c].latest.ema5);
-    const botEarly = codes6.filter(c => engines[c].latest.earlyBottomSignal);
-    const chopC = codes6.filter(c => engines[c].latest.regimeKey === 'RANGE_CHOP');
-    const weakRes = ['588710', '588080', '515880', '512800', '562500'].filter(c => engines[c]?.latest && (constituentSummary[c]?.above20Pct ?? 100) < 50.0 && engines[c].latest.bias20 > 0);
+    const highBlow = codesEtf.filter(c => engines[c].latest.topWarnPulse);
+    const overheatC = codesEtf.filter(c => engines[c].latest.bias20Z >= 1.6);
+    const bullRide = codesEtf.filter(c => engines[c].latest.regimeKey === 'UPTREND' && engines[c].latest.close > engines[c].latest.ema5);
+    const botEarly = codesEtf.filter(c => engines[c].latest.earlyBottomSignal);
+    const chopC = codesEtf.filter(c => engines[c].latest.regimeKey === 'RANGE_CHOP');
+    const weakRes = codesEtf.filter(c => c !== '512100' && engines[c]?.latest && (constituentSummary[c]?.above20Pct ?? 100) < 50.0 && engines[c].latest.bias20 > 0);
     const tail512 = nt.tail512100 || {};
     const ntActive = (tail512.tailSpikeMult ?? 0) >= 3.0 || (imDisc ?? 99) <= 6.0;
     const vixRisk = (macro.vixTermRatio ?? 0.9) >= 1.03 || (macro.vix ?? 0) >= 26;
@@ -1130,7 +1239,8 @@
       updatedCount++;
     });
 
-    ['588710', '588080', '515880', '512800', '562500'].forEach(code => {
+    const etfStockCodes = [...new Set(stocks.map(s => s.etf))];
+    etfStockCodes.forEach(code => {
       const items = stocks.filter(s => s.etf === code);
       if (!items.length) return;
       const total = items.length;
@@ -1144,16 +1254,17 @@
       appData.constituentSummary[code] = { total, upCount, above20Count, above20Pct, avgRet5d, resonanceLabel };
     });
 
-    // 4. Stitch today's live OHLCV into liveOhlcv[code] & recompute all V7.3 engines
+    // 4. Stitch today's live OHLCV into liveOhlcv[code] & recompute all dual engines
     const liveOhlcv = appData.liveOhlcv || {};
     const liveSeeds = appData.liveSeeds || {};
     const barsMap = {};
-    const allTrack = ['588710', '588080', '512100', '515880', '512800', '562500', '510300', '000001.SS'];
+    const etfAllCodes = Object.keys(appData.etfs || {}).filter(c => c !== '000001.SS');
+    const allTrack = [...new Set([...etfAllCodes, '510300', '000001.SS'])];
     allTrack.forEach(code => {
       const rawArr = liveOhlcv[code];
       if (!rawArr || !rawArr.length) return;
       const bars = rawArr.map(r => ({ date: r[0], open: r[1], high: r[2], low: r[3], close: r[4], vol: r[5], amt: r[6] }));
-      const sym = code === '000001.SS' ? 'sh000001' : `sh${code}`;
+      const sym = getSym(code, appData.etfs);
       const q = quotes[sym];
       const isIdx = (code === '000001.SS');
       if (q && q.price > 0 && q.date) {
@@ -1185,7 +1296,7 @@
     const k300Map = {};
     idx300Bars.forEach(b => { k300Map[b.date] = b; });
 
-    const targetCodes = ['588710', '588080', '512100', '515880', '512800', '562500', '000001.SS'];
+    const targetCodes = [...new Set([...etfAllCodes, '000001.SS'])];
     const macroCtx = appData.liveMacroCtx || {};
     targetCodes.forEach(code => {
       const bars = barsMap[code];
@@ -1193,16 +1304,16 @@
       const tech = computeTechJs(bars, liveSeeds[code]);
       const n = bars.length;
       const evPrev = evaluateBarDualJs(bars, tech, n - 2, code, macroCtx, idx300Bars, k512Map, k300Map, false);
-      Object.assign(evPrev, computeExecutionTargetJs(evPrev, code));
+      Object.assign(evPrev, computeExecutionTargetJs(evPrev, code, appData.etfs));
       const evLatest = evaluateBarDualJs(bars, tech, n - 1, code, macroCtx, idx300Bars, k512Map, k300Map, true);
-      Object.assign(evLatest, computeExecutionTargetJs(evLatest, code));
+      Object.assign(evLatest, computeExecutionTargetJs(evLatest, code, appData.etfs));
       evLatest.deltaTrend = evLatest.trendScore - evPrev.trendScore;
       evLatest.deltaEscape = evLatest.escapeScore - evPrev.escapeScore;
       evLatest.deltaRsrs = roundN(evLatest.rsrs - evPrev.rsrs, 2);
 
       // Update card + dynamic levels + latest signal + series tail
       const card = appData.etfs[code];
-      const sym = code === '000001.SS' ? 'sh000001' : `sh${code}`;
+      const sym = getSym(code, appData.etfs);
       const q = quotes[sym];
       const newLevels = computeDynamicLevelsJs(bars, tech, code);
       if (card) {
@@ -1240,9 +1351,9 @@
     appData.classicConclusions = classicConclusions;
 
     if (Array.isArray(appData.conclusionLog)) {
-      const c6 = ['588710', '588080', '512100', '515880', '512800', '562500'].filter(c => appData.engines[c]?.latest);
-      const leaderC = c6.slice().sort((a, b) => appData.engines[b].latest.trendScore - appData.engines[a].latest.trendScore)[0];
-      const riskC = c6.slice().sort((a, b) => appData.engines[b].latest.escapeScore - appData.engines[a].latest.escapeScore)[0];
+      const cAll = etfAllCodes.filter(c => appData.engines[c]?.latest);
+      const leaderC = cAll.slice().sort((a, b) => appData.engines[b].latest.trendScore - appData.engines[a].latest.trendScore)[0];
+      const riskC = cAll.slice().sort((a, b) => appData.engines[b].latest.escapeScore - appData.engines[a].latest.escapeScore)[0];
       const liveEntry = {
         date: appData.obsDate,
         marketSummary: dailyConclusions.marketSummary,
@@ -1250,7 +1361,7 @@
         breadthPct: appData.boardRanking?.breadthPct ?? null,
         leaderCode: leaderC,
         topRiskCode: riskC,
-        etfSnapshots: Object.fromEntries(c6.map(c => [c, {
+        etfSnapshots: Object.fromEntries(cAll.map(c => [c, {
           price: appData.etfs[c].price, pct: appData.etfs[c].pct,
           trend: appData.engines[c].latest.trendScore, escape: appData.engines[c].latest.escapeScore,
           regime: appData.engines[c].latest.regimeLabel, tag: appData.engines[c].latest.earlyWarningTag,
@@ -1263,42 +1374,46 @@
       }
     }
 
-    // Refresh live portfolio todayWeights
-    if (appData.portfolioBacktest) {
-      const c6All = ['588710', '588080', '512100', '515880', '512800', '562500'].filter(c => appData.engines[c]?.latest);
-      if (c6All.length) {
-        const baseNow = 1.0 / c6All.length;
-        const wCash = {}, wBank = {};
-        let idleNow = 0.0;
-        c6All.forEach(c => {
-          const ew = appData.engines[c].latest.execWeight ?? 0.0;
-          wCash[c] = baseNow * ew;
-          if (c !== '512800') idleNow += baseNow * (1.0 - ew);
-        });
-        const l512 = appData.engines['512800']?.latest;
-        const bankOk = !!(l512 && l512.close >= l512.ema60 * 1.005 && l512.escapeScore < 65);
-        Object.assign(wBank, wCash);
-        if (bankOk && wBank['512800'] !== undefined) {
-          const transfer = Math.min(0.5 * idleNow, Math.max(0, 0.35 - wBank['512800']));
-          wBank['512800'] += transfer;
-        }
-        const twItems = {};
-        let sumCash = 0, sumBank = 0;
-        c6All.forEach(c => {
-          sumCash += wCash[c]; sumBank += wBank[c];
-          twItems[c] = {
-            short: appData.etfs[c]?.short || c,
-            cashModePct: roundN(wCash[c] * 100.0, 1),
-            bankShieldPct: roundN(wBank[c] * 100.0, 1),
-            execWeightPct: Math.round((appData.engines[c].latest.execWeight ?? 0) * 100),
-          };
-        });
-        appData.portfolioBacktest.bankShieldActive = bankOk;
-        appData.portfolioBacktest.todayWeights = {
-          items: twItems,
-          cashPctOnly: roundN(Math.max(0, 1.0 - sumCash) * 100.0, 1),
-          cashPctBankShield: roundN(Math.max(0, 1.0 - sumBank) * 100.0, 1),
+    // Refresh live portfolio todayWeights for both Core-6 & All-15 universes
+    function computeTodayWeightsFor(codesSub) {
+      const activeC = codesSub.filter(c => appData.engines[c]?.latest);
+      if (!activeC.length) return null;
+      const baseNow = 1.0 / activeC.length;
+      const twItems = {};
+      let sumCash = 0;
+      activeC.forEach(c => {
+        const lat = appData.engines[c].latest;
+        const ew = lat.execWeight ?? 0.0;
+        const w = baseNow * ew;
+        sumCash += w;
+        twItems[c] = {
+          short: appData.etfs[c]?.short || c,
+          profileShortTag: lat.strategyShortTag || '',
+          targetPct: roundN(w * 100.0, 1),
+          execWeightPct: Math.round(ew * 100),
         };
+      });
+      return {
+        todayWeights: {
+          items: twItems,
+          cashPct: roundN(Math.max(0, 1.0 - sumCash) * 100.0, 1),
+        },
+      };
+    }
+
+    if (appData.portfolioBacktest) {
+      const c6Res = computeTodayWeightsFor(['588710', '588080', '512100', '515880', '512800', '562500']);
+      if (c6Res) {
+        appData.portfolioBacktest.todayWeights = c6Res.todayWeights;
+        if (appData.portfolioBacktest.universes?.core6) {
+          appData.portfolioBacktest.universes.core6.todayWeights = c6Res.todayWeights;
+        }
+      }
+      if (appData.portfolioBacktest.universes?.all15) {
+        const a15Res = computeTodayWeightsFor(etfAllCodes);
+        if (a15Res) {
+          appData.portfolioBacktest.universes.all15.todayWeights = a15Res.todayWeights;
+        }
       }
     }
 

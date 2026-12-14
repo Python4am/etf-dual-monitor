@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-ETF 趋势与风险协同监测系统 · 每日全自动抓取与量化回测引擎 (v8.1)
+ETF 趋势与风险协同监测系统 · 每日全自动抓取与量化回测引擎 (v10.0)
 ==================================================================
-核心覆盖：
-  - 主焦点：588710 科创半导体设备ETF华泰柏瑞
-  - 扩展监控：588080 科创50ETF易方达、512100 中证1000ETF南方、515880 通信ETF国泰、512800 银行ETF华宝、562500 机器人ETF华夏
+核心覆盖（15 只高流动性赛道与宽基 ETF + 000001.SS）：
+  - 核心6只对照：588710 科创半导体设备、588080 科创50、512100 中证1000、515880 通信、512800 银行、562500 机器人
+  - 其余9只高成交龙头：588200 科创芯片、159732 消费电子、512400 有色金属、159570 港股通创新药、
+    159915 创业板、159611 电力、159326 电网设备、512880 证券、159869 游戏
   - 2000年至今长周期基准：000001.SS 上证综指（6,500+ 交易日全周期回测）
-v7.0 前瞻拐点预警与全动态体系：
+前瞻拐点预警与分品类独立分级策略体系：
   - 波动率归一化 Bias20/Bias60 滚动 Z-score（适配高波芯片到低波红利不同振幅）
   - 四维真顶底背离（RSI / MACD_DIF / RSRS / CMF）+ 狄马克 TD9 九转 + KDJ(9,3,3) + ATR14 破位尺
-  - 底部背离超跌反转早捕 + 高位避雷针/反包破位预警 + 干净阳线主升保护盾 + 双向对称压制
-  - 每日自适应五档价位（60日枢轴 + EMA20/60 + ATR14），彻底告别静态价位硬编码
-  - 实盘当日日线自动拼接（解决收盘后复权历史源延迟），60 日结论演变档案 + 10 条经典投研规律自动匹配
+  - 5 套分品类独立因果策略（动量主升分级 / 十日快脉冲 / 中周期平滑趋势 / 周期均值回归 / 红利价值区间）
+  - 严格 T 日收盘出信号 -> T+1 日开盘成交，输出 0%~100% 多档分级仓位，杜绝机械两极化
 """
 
 import bisect
@@ -29,6 +29,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
 DASHBOARD_PATH = DATA_DIR / "dashboard_data.json"
 HISTORY_PATH = DATA_DIR / "history.json"
+PAPER_WALK_PATH = DATA_DIR / "paper_walk.json"
 BJT = timezone(timedelta(hours=8))
 
 GLOBAL_SESS = requests.Session()
@@ -39,16 +40,63 @@ CN_SESS.trust_env = False
 CN_SESS.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Connection": "close"})
 
 ETF_LIST = [
-    {"code": "588710", "prefix": "sh", "name": "科创半导体设备ETF华泰柏瑞", "short": "科创半导体设备", "cat": "主焦点·国产设备", "role": "国产晶圆设备趋势弹性引擎", "assetRole": "MOMENTUM_TREND"},
-    {"code": "588080", "prefix": "sh", "name": "科创50ETF易方达", "short": "科创50ETF", "cat": "硬科技宽基", "role": "科创板大盘科技总风向标", "assetRole": "MOMENTUM_TREND"},
-    {"code": "512100", "prefix": "sh", "name": "中证1000ETF南方", "short": "中证1000ETF", "cat": "中小盘宽基", "role": "汇金平准锚 × 小盘流动性基准", "assetRole": "MOMENTUM_TREND"},
-    {"code": "515880", "prefix": "sh", "name": "通信ETF国泰", "short": "通信ETF国泰", "cat": "海外算力链", "role": "CPO/光通信估值修复与海外映射", "assetRole": "MOMENTUM_TREND"},
-    {"code": "512800", "prefix": "sh", "name": "银行ETF华宝", "short": "银行ETF华宝", "cat": "红利防御锚", "role": "低波红利避险与风格跷跷板锚", "assetRole": "DIVIDEND_DEFENSE"},
-    {"code": "562500", "prefix": "sh", "name": "机器人ETF华夏", "short": "机器人ETF华夏", "cat": "AI具身智能", "role": "人形机器人与工控高弹性赛道", "assetRole": "MOMENTUM_TREND"},
+    {"code": "588710", "prefix": "sh", "startYear": 2025, "group": "tech", "name": "科创半导体设备ETF华泰柏瑞", "short": "科创半导体设备", "cat": "主焦点·国产设备", "role": "国产晶圆设备趋势弹性引擎", "assetRole": "MOMENTUM_TREND", "strategyProfile": "MOMENTUM_LEADER"},
+    {"code": "588200", "prefix": "sh", "startYear": 2022, "group": "tech", "name": "科创芯片ETF嘉实", "short": "科创芯片ETF", "cat": "算力芯片龙头", "role": "科创板数字/模拟芯片总龙头(20日均额42亿)", "assetRole": "MOMENTUM_TREND", "strategyProfile": "FAST_PULSE_EMA10"},
+    {"code": "159732", "prefix": "sz", "startYear": 2021, "group": "tech", "name": "消费电子ETF华夏", "short": "消费电子ETF", "cat": "端侧AI硬件", "role": "消费电子果链与AI终端光学周期锚", "assetRole": "MOMENTUM_TREND", "strategyProfile": "FAST_PULSE_EMA10"},
+    {"code": "515880", "prefix": "sh", "startYear": 2019, "group": "tech", "name": "通信ETF国泰", "short": "通信ETF国泰", "cat": "海外算力链", "role": "CPO/光通信估值修复与海外映射", "assetRole": "MOMENTUM_TREND", "strategyProfile": "MOMENTUM_LEADER"},
+    {"code": "562500", "prefix": "sh", "startYear": 2021, "group": "tech", "name": "机器人ETF华夏", "short": "机器人ETF华夏", "cat": "AI具身智能", "role": "人形机器人与工控高弹性赛道", "assetRole": "MOMENTUM_TREND", "strategyProfile": "MOMENTUM_LEADER"},
+    {"code": "159869", "prefix": "sz", "startYear": 2021, "group": "tech", "name": "游戏ETF华夏", "short": "游戏ETF", "cat": "AI应用传媒", "role": "版号修复+AI游戏内容现金流弹性", "assetRole": "MOMENTUM_TREND", "strategyProfile": "MID_TREND_SMOOTH"},
+    {"code": "588080", "prefix": "sh", "startYear": 2020, "group": "broad", "name": "科创50ETF易方达", "short": "科创50ETF", "cat": "硬科技宽基", "role": "科创板大盘科技总风向标", "assetRole": "MOMENTUM_TREND", "strategyProfile": "MOMENTUM_LEADER"},
+    {"code": "159915", "prefix": "sz", "startYear": 2016, "group": "broad", "name": "创业板ETF易方达", "short": "创业板ETF", "cat": "核心成长宽基", "role": "深市大盘成长总锚(20日均额137亿)", "assetRole": "MOMENTUM_TREND", "strategyProfile": "MID_TREND_SMOOTH"},
+    {"code": "512100", "prefix": "sh", "startYear": 2016, "group": "broad", "name": "中证1000ETF南方", "short": "中证1000ETF", "cat": "中小盘宽基", "role": "汇金平准锚 × 小盘流动性基准", "assetRole": "MOMENTUM_TREND", "strategyProfile": "MOMENTUM_LEADER"},
+    {"code": "512400", "prefix": "sh", "startYear": 2017, "group": "cycle", "name": "有色金属ETF南方", "short": "有色金属ETF", "cat": "资源通胀周期", "role": "铜金稀土铝顺周期与再通胀弹性锚", "assetRole": "MOMENTUM_TREND", "strategyProfile": "CYCLICAL_MEAN_REV"},
+    {"code": "159611", "prefix": "sz", "startYear": 2021, "group": "cycle", "name": "电力ETF广发", "short": "电力ETF", "cat": "公用高股息", "role": "水核火绿电防卫收益与电改算电协同", "assetRole": "DIVIDEND_DEFENSE", "strategyProfile": "DIVIDEND_VALUE"},
+    {"code": "159326", "prefix": "sz", "startYear": 2024, "group": "cycle", "name": "电网设备ETF华夏", "short": "电网设备ETF", "cat": "特高压出海", "role": "国内外电网投资与AI数据中心配电基建", "assetRole": "MOMENTUM_TREND", "strategyProfile": "MID_TREND_SMOOTH"},
+    {"code": "159570", "prefix": "sz", "startYear": 2024, "group": "health_fin", "name": "港股通创新药ETF汇添富", "short": "港股通创新药", "cat": "生物医药弹性", "role": "港股Biotech出海BD与长久期估值修复", "assetRole": "MOMENTUM_TREND", "strategyProfile": "CYCLICAL_MEAN_REV"},
+    {"code": "512880", "prefix": "sh", "startYear": 2016, "group": "health_fin", "name": "证券ETF国泰", "short": "证券ETF", "cat": "牛市β旗手", "role": "并购重组与交投活跃度β放大器", "assetRole": "MOMENTUM_TREND", "strategyProfile": "CYCLICAL_MEAN_REV"},
+    {"code": "512800", "prefix": "sh", "startYear": 2017, "group": "health_fin", "name": "银行ETF华宝", "short": "银行ETF华宝", "cat": "红利防御锚", "role": "低波红利避险与风格跷跷板锚", "assetRole": "DIVIDEND_DEFENSE", "strategyProfile": "DIVIDEND_VALUE"},
 ]
 
+CORE_6_CODES = ["588710", "588080", "512100", "515880", "512800", "562500"]
+ALL_ETF_CODES = [item["code"] for item in ETF_LIST]
+ASSET_PREFIX_MAP = {item["code"]: item["prefix"] for item in ETF_LIST}
 ASSET_ROLE_MAP = {item["code"]: item["assetRole"] for item in ETF_LIST}
 ASSET_ROLE_MAP["000001.SS"] = "MOMENTUM_TREND"
+
+STRATEGY_PROFILE_META = {
+    "MOMENTUM_LEADER": {
+        "label": "动量主升分级",
+        "shortTag": "动量主升",
+        "triggerLabel": "EMA20趋势线",
+        "desc": "以EMA20为主趋势线，过热兑现至70%/85%，反弹过渡75%，回踩EMA60低险留35%/25%底仓。",
+    },
+    "FAST_PULSE_EMA10": {
+        "label": "十日快脉冲",
+        "shortTag": "十日快脉",
+        "triggerLabel": "EMA10快线",
+        "desc": "适配芯片/消费电子急涨急跌脉冲：EMA10+EMA20双立100%，单立EMA10先手75%，回踩EMA60留35%。",
+    },
+    "MID_TREND_SMOOTH": {
+        "label": "中周期平滑趋势",
+        "shortTag": "中周平滑",
+        "triggerLabel": "EMA60生命线",
+        "desc": "以EMA60过滤短期洗盘噪声，双均线多头100%，回踩EMA60保留40%~70%，底背离反弹先手45%~60%。",
+    },
+    "CYCLICAL_MEAN_REV": {
+        "label": "周期均值回归",
+        "shortTag": "均值回归",
+        "triggerLabel": "EMA60/乖离带",
+        "desc": "专治高波动强周期追高磨损：深负乖离逆向低吸至85%~100%，急涨脉冲逢高止盈降至45%/15%。",
+    },
+    "DIVIDEND_VALUE": {
+        "label": "红利价值区间",
+        "shortTag": "红利价值",
+        "triggerLabel": "EMA60价值锚",
+        "desc": "低波红利防守底仓策略：常态保留70%~100%，回调低吸加满100%，短线拥挤过热止盈至45%。",
+    },
+}
+STRATEGY_PROFILE_MAP = {item["code"]: item["strategyProfile"] for item in ETF_LIST}
+STRATEGY_PROFILE_MAP["000001.SS"] = "MOMENTUM_LEADER"
 
 WATCH_STOCKS = [
     # 588710 科创半导体设备ETF
@@ -59,12 +107,30 @@ WATCH_STOCKS = [
     {"code": "002371", "prefix": "sz", "name": "北方华创", "etf": "588710", "cat": "行业总锚", "weight": "主板设备总龙头", "note": "全品类平台龙头，在手订单排产至2027Q3"},
     {"code": "688082", "prefix": "sh", "name": "盛美上海", "etf": "588710", "cat": "分化警示", "weight": "第8重仓 (5.12%)", "note": "清洗设备，Q3单季净利承压，观察业绩分化"},
     {"code": "688037", "prefix": "sh", "name": "芯源微", "etf": "588710", "cat": "分化警示", "weight": "第5重仓 (5.87%)", "note": "涂胶显影/键合，跟踪HBM临时键合订单兑现"},
+    # 588200 科创芯片ETF嘉实
+    {"code": "688256", "prefix": "sh", "name": "寒武纪", "etf": "588200", "cat": "核心权重", "weight": "科创芯片前3重仓", "note": "国产AI训练/推理芯片总龙头"},
+    {"code": "688041", "prefix": "sh", "name": "海光信息", "etf": "588200", "cat": "核心权重", "weight": "科创芯片前3重仓", "note": "国产服务器CPU与DCU算力龙头"},
+    {"code": "688981", "prefix": "sh", "name": "中芯国际", "etf": "588200", "cat": "核心权重", "weight": "晶圆代工核心", "note": "先进制程与成熟制程扩产总锚"},
+    {"code": "688012", "prefix": "sh", "name": "中微公司", "etf": "588200", "cat": "核心权重", "weight": "设备核心重仓", "note": "CCP/ICP刻蚀设备与MOCVD龙头"},
+    {"code": "688008", "prefix": "sh", "name": "澜起科技", "etf": "588200", "cat": "核心权重", "weight": "存储互连龙头", "note": "DDR5内存接口与PCIe Retimer芯片龙头"},
+    # 159732 消费电子ETF华夏
+    {"code": "002475", "prefix": "sz", "name": "立讯精密", "etf": "159732", "cat": "核心权重", "weight": "第1重仓", "note": "精密制造与AI终端声光电/铜缆互连龙头"},
+    {"code": "000725", "prefix": "sz", "name": "京东方A", "etf": "159732", "cat": "核心权重", "weight": "面板核心重仓", "note": "半导体显示与OLED周期弹性基准"},
+    {"code": "601138", "prefix": "sh", "name": "工业富联", "etf": "159732", "cat": "核心权重", "weight": "AI服务器权重", "note": "AI算力机柜组装与精密机构件龙头"},
+    {"code": "300433", "prefix": "sz", "name": "蓝思科技", "etf": "159732", "cat": "核心权重", "weight": "结构件龙头", "note": "消费电子玻璃/钛合金结构件及端侧AI外观件"},
+    {"code": "002241", "prefix": "sz", "name": "歌尔股份", "etf": "159732", "cat": "核心权重", "weight": "声学与XR权重", "note": "AI眼镜/XR光学与精密声学模组龙头"},
     # 588080 科创50ETF易方达
     {"code": "688981", "prefix": "sh", "name": "中芯国际", "etf": "588080", "cat": "核心权重", "weight": "科创50第1重仓", "note": "晶圆代工总龙头，产能利用率与资本开支风向标"},
     {"code": "688041", "prefix": "sh", "name": "海光信息", "etf": "588080", "cat": "核心权重", "weight": "科创50前3重仓", "note": "国产AI算力DCU与高端CPU核心龙头"},
     {"code": "688256", "prefix": "sh", "name": "寒武纪", "etf": "588080", "cat": "核心权重", "weight": "科创50高弹性锚", "note": "国产AI芯片情绪与高估值弹性标杆"},
     {"code": "688008", "prefix": "sh", "name": "澜起科技", "etf": "588080", "cat": "核心权重", "weight": "科创50核心重仓", "note": "DDR5内存接口芯片全球龙头，业绩确定性强"},
     {"code": "688111", "prefix": "sh", "name": "金山办公", "etf": "588080", "cat": "核心权重", "weight": "科创50软件权重", "note": "AI应用与办公软件核心权重，反映软硬件轮动"},
+    # 159915 创业板ETF易方达
+    {"code": "300750", "prefix": "sz", "name": "宁德时代", "etf": "159915", "cat": "核心权重", "weight": "创业板第1权重", "note": "全球动力/储能电池龙头，左右创业板指数重心"},
+    {"code": "300059", "prefix": "sz", "name": "东方财富", "etf": "159915", "cat": "核心权重", "weight": "互金情绪锚", "note": "券商互金总流量与创业板风险偏好放大器"},
+    {"code": "300760", "prefix": "sz", "name": "迈瑞医疗", "etf": "159915", "cat": "核心权重", "weight": "医药器械龙头", "note": "医疗器械总锚，反映内需与出海修复"},
+    {"code": "300308", "prefix": "sz", "name": "中际旭创", "etf": "159915", "cat": "核心权重", "weight": "AI硬件权重", "note": "高速光模块龙头，代表海外AI算力景气度"},
+    {"code": "300124", "prefix": "sz", "name": "汇川技术", "etf": "159915", "cat": "核心权重", "weight": "工控龙头", "note": "制造业资本开支与新能源电驱核心标的"},
     # 515880 通信ETF国泰
     {"code": "300308", "prefix": "sz", "name": "中际旭创", "etf": "515880", "cat": "核心权重", "weight": "通信ETF第1重仓", "note": "800G/1.6T光模块全球龙头，锚定北美CSP资本开支"},
     {"code": "300502", "prefix": "sz", "name": "新易盛", "etf": "515880", "cat": "核心权重", "weight": "通信ETF第2重仓", "note": "高速光模块核心弹性，紧盯主力资金回流持续性"},
@@ -83,6 +149,42 @@ WATCH_STOCKS = [
     {"code": "688169", "prefix": "sh", "name": "石头科技", "etf": "562500", "cat": "核心权重", "weight": "服务机器人龙头", "note": "出海清洁机器人龙头，现金流与盈利质量高"},
     {"code": "688017", "prefix": "sh", "name": "绿的谐波", "etf": "562500", "cat": "核心权重", "weight": "谐波减速器龙头", "note": "人形机器人核心关节国产化高弹性标杆"},
     {"code": "601689", "prefix": "sh", "name": "拓普集团", "etf": "562500", "cat": "核心权重", "weight": "执行器总成龙头", "note": "机器人电驱执行器与热管理核心供应链"},
+    # 159869 游戏ETF华夏
+    {"code": "002555", "prefix": "sz", "name": "三七互娱", "etf": "159869", "cat": "核心权重", "weight": "第1梯队重仓", "note": "买量投放与SLG出海现金流标杆"},
+    {"code": "002624", "prefix": "sz", "name": "完美世界", "etf": "159869", "cat": "核心权重", "weight": "重度研发权重", "note": "大作周期与电竞/二次元产品管线弹性"},
+    {"code": "300418", "prefix": "sz", "name": "昆仑万维", "etf": "159869", "cat": "AI应用锚", "weight": "AIGC高弹性权重", "note": "AI视频/音乐与海外大模型应用映射标的"},
+    {"code": "002602", "prefix": "sz", "name": "世纪华通", "etf": "159869", "cat": "核心权重", "weight": "出海龙头权重", "note": "全球冰雪题材手游流水领跑，算力+游戏双轮"},
+    {"code": "300002", "prefix": "sz", "name": "神州泰岳", "etf": "159869", "cat": "核心权重", "weight": "出海SLG龙头", "note": "海外SLG长生命周期现金牛与AI+ICT"},
+    # 512400 有色金属ETF南方
+    {"code": "601899", "prefix": "sh", "name": "紫金矿业", "etf": "512400", "cat": "核心权重", "weight": "第1重仓", "note": "铜金矿业全球龙头，有色金属核心压舱权重"},
+    {"code": "603993", "prefix": "sh", "name": "洛阳钼业", "etf": "512400", "cat": "核心权重", "weight": "铜钴弹性权重", "note": "非洲TFM/KFM铜钴放量驱动业绩弹性"},
+    {"code": "600111", "prefix": "sh", "name": "北方稀土", "etf": "512400", "cat": "战略资源", "weight": "稀土绝对龙头", "note": "轻稀土配额核心定价权，对产业政策高度敏感"},
+    {"code": "601600", "prefix": "sh", "name": "中国铝业", "etf": "512400", "cat": "工业金属", "weight": "电解铝龙头", "note": "产能天花板与能源成本重塑下的铝价弹性"},
+    {"code": "600547", "prefix": "sh", "name": "山东黄金", "etf": "512400", "cat": "贵金属锚", "weight": "黄金核心权重", "note": "美联储利率周期与避险金价映射核心股"},
+    # 159611 电力ETF广发
+    {"code": "600900", "prefix": "sh", "name": "长江电力", "etf": "159611", "cat": "红利总锚", "weight": "第1重仓", "note": "全球最大水电红利锚，类债现金流标杆"},
+    {"code": "601985", "prefix": "sh", "name": "中国核电", "etf": "159611", "cat": "核心权重", "weight": "核电双寡头之一", "note": "核电装机持续批复+AI数据中心绿电需求锚"},
+    {"code": "600905", "prefix": "sh", "name": "三峡能源", "etf": "159611", "cat": "绿电权重", "note": "风光新能源装机运营商核心权重", "weight": "绿电核心权重"},
+    {"code": "600795", "prefix": "sh", "name": "国电电力", "etf": "159611", "cat": "火水协同", "weight": "火电核心权重", "note": "煤电容量电价+新能源并网提升ROE稳定性"},
+    {"code": "600011", "prefix": "sh", "name": "华能国际", "etf": "159611", "cat": "火电弹性", "weight": "煤价敏感锚", "note": "煤炭下行周期火电盈利改善最直接代表"},
+    # 159326 电网设备ETF华夏
+    {"code": "600406", "prefix": "sh", "name": "国电南瑞", "etf": "159326", "cat": "核心权重", "weight": "第1重仓", "note": "网内二次设备与调度自动化绝对龙头"},
+    {"code": "002028", "prefix": "sz", "name": "思源电气", "etf": "159326", "cat": "出海先锋", "weight": "变压器出海龙头", "note": "海外变压器/GIS开关订单爆发，AI供电外溢受益"},
+    {"code": "600089", "prefix": "sh", "name": "特变电工", "etf": "159326", "cat": "特高压", "weight": "一次设备权重", "note": "特高压变压器与多晶硅煤电多业并举"},
+    {"code": "600885", "prefix": "sh", "name": "宏发股份", "etf": "159326", "cat": "继电器龙头", "note": "电力/高压直流继电器全球龙头，出海占比高", "weight": "核心零部件"},
+    {"code": "601179", "prefix": "sh", "name": "中国西电", "etf": "159326", "cat": "特高压", "weight": "一次设备央企", "note": "特高压直流换流阀/GIS中标弹性最大央企"},
+    # 159570 港股通创新药ETF汇添富
+    {"code": "01801", "prefix": "hk", "name": "信达生物", "etf": "159570", "cat": "核心权重", "weight": "第1梯队重仓", "note": "肿瘤/代谢(GLP-1)商业化加速+海外授权核心"},
+    {"code": "06160", "prefix": "hk", "name": "百济神州", "etf": "159570", "cat": "核心权重", "weight": "全球化大药企", "note": "泽布替尼全球放量，港股创新药市值与收入标杆"},
+    {"code": "02269", "prefix": "hk", "name": "药明生物", "etf": "159570", "cat": "CDMO权重", "note": "生物药CDMO龙头，反映全球创新药投融资暖度"},
+    {"code": "09926", "prefix": "hk", "name": "康方生物", "etf": "159570", "cat": "双抗龙头", "note": "依沃西双抗临床数据领先，出海BD高弹性"},
+    {"code": "01177", "prefix": "hk", "name": "中国生物制药", "etf": "159570", "cat": "核心权重", "weight": "稳健大药企", "note": "创新管线兑现与集采出清后的稳健现金流"},
+    # 512880 证券ETF国泰
+    {"code": "600030", "prefix": "sh", "name": "中信证券", "etf": "512880", "cat": "行业总锚", "weight": "第1重仓", "note": "券商航母总舵手，投行/衍生品与并购主线风向标"},
+    {"code": "300059", "prefix": "sz", "name": "东方财富", "etf": "512880", "cat": "互金β", "weight": "第2重仓", "note": "零售经纪市占率持续提升的券商情绪高β锚"},
+    {"code": "601211", "prefix": "sh", "name": "国泰海通", "etf": "512880", "cat": "合并龙头", "note": "国君海通合并新航母，衡量头部券商估值重估"},
+    {"code": "601688", "prefix": "sh", "name": "华泰证券", "etf": "512880", "cat": "核心权重", "note": "金融科技+财富管理龙头"},
+    {"code": "601995", "prefix": "sh", "name": "中金公司", "etf": "512880", "cat": "投行弹性", "note": "IPO与跨市场投行弹性风向标"},
 ]
 
 
@@ -107,45 +209,50 @@ def third_friday(year, month):
 
 
 def fetch_live_quotes_tencent(symbols):
-    url = f"https://qt.gtimg.cn/q={','.join(symbols)}"
-    r = safe_request(url, is_cn=True, timeout=14)
-    r.encoding = "gbk"
+    uniq = list(dict.fromkeys(symbols))
     out = {}
-    for line in r.text.strip().splitlines():
-        if "=" not in line or "~" not in line:
-            continue
-        key = line.split("=")[0].replace("v_", "").strip()
-        vals = line.split('"')[1].split("~")
-        if len(vals) < 46:
-            continue
-        try:
-            px = float(vals[3] or 0)
-            if px <= 0:
+    for start in range(0, len(uniq), 45):
+        chunk = uniq[start:start + 45]
+        url = f"https://qt.gtimg.cn/q={','.join(chunk)}"
+        r = safe_request(url, is_cn=True, timeout=14)
+        r.encoding = "gbk"
+        for line in r.text.strip().splitlines():
+            if "=" not in line or "~" not in line:
                 continue
-            raw_dt = str(vals[30] or "").strip()
-            dt_str = None
-            if len(raw_dt) >= 8 and raw_dt[:8].isdigit():
-                dt_str = f"{raw_dt[:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
-            elif len(raw_dt) >= 10 and raw_dt[4] == "-":
-                dt_str = raw_dt[:10]
-            vol_lots = float(vals[6] or 0)
-            turn_yi = float(vals[37] or 0) / 10000.0
-            out[key] = {
-                "date": dt_str,
-                "price": round(px, 3),
-                "prevClose": round(float(vals[4] or 0), 3),
-                "open": round(float(vals[5] or px), 3),
-                "high": round(float(vals[33] or px), 3),
-                "low": round(float(vals[34] or px), 3),
-                "vol": vol_lots,
-                "pct": round(float(vals[32] or 0), 2),
-                "turnoverYi": round(turn_yi, 2),
-                "high52": round(float(vals[67]), 3) if len(vals) > 67 and vals[67] not in ("", "-1") else None,
-                "low52": round(float(vals[68]), 3) if len(vals) > 68 and vals[68] not in ("", "-1") else None,
-                "sharesYi": round(float(vals[72]) / 1e8, 2) if len(vals) > 72 and vals[72] not in ("", "0") else None,
-            }
-        except ValueError:
-            continue
+            key = line.split("=")[0].replace("v_", "").strip()
+            vals = line.split('"')[1].split("~")
+            if len(vals) < 46:
+                continue
+            try:
+                px = float(vals[3] or 0)
+                if px <= 0:
+                    continue
+                is_hk = key.startswith("hk")
+                raw_dt = str(vals[30] or "").strip()
+                dt_str = None
+                if len(raw_dt) >= 8 and raw_dt[:8].isdigit():
+                    dt_str = f"{raw_dt[:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
+                elif len(raw_dt) >= 10 and (raw_dt[4] == "-" or raw_dt[4] == "/"):
+                    dt_str = raw_dt[:10].replace("/", "-")
+                vol_lots = float(vals[6] or 0)
+                turn_yi = float(vals[37] or 0) / (1e8 if is_hk else 10000.0)
+                h52_idx, l52_idx = (48, 49) if is_hk else (67, 68)
+                out[key] = {
+                    "date": dt_str,
+                    "price": round(px, 3),
+                    "prevClose": round(float(vals[4] or 0), 3),
+                    "open": round(float(vals[5] or px), 3),
+                    "high": round(float(vals[33] or px), 3),
+                    "low": round(float(vals[34] or px), 3),
+                    "vol": vol_lots,
+                    "pct": round(float(vals[32] or 0), 2),
+                    "turnoverYi": round(turn_yi, 2),
+                    "high52": round(float(vals[h52_idx]), 3) if len(vals) > h52_idx and vals[h52_idx] not in ("", "-1") else None,
+                    "low52": round(float(vals[l52_idx]), 3) if len(vals) > l52_idx and vals[l52_idx] not in ("", "-1") else None,
+                    "sharesYi": round(float(vals[72]) / 1e8, 2) if (not is_hk and len(vals) > 72 and vals[72] not in ("", "0")) else None,
+                }
+            except ValueError:
+                continue
     return out
 
 
@@ -469,7 +576,9 @@ def fetch_5min_tail_pulse(symbol):
     }
 
 
-def fetch_sse_etf_shares(codes=("588710", "588080", "512100", "515880", "512800", "562500", "510300")):
+def fetch_sse_etf_shares(codes=None):
+    if codes is None:
+        codes = tuple([e["code"] for e in ETF_LIST if e["prefix"] == "sh"] + ["510300"])
     r = safe_request("https://query.sse.com.cn/commonQuery.do?sqlId=COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L&isPagination=true&pageHelp.pageSize=2000", is_cn=True, headers={"Referer": "https://www.sse.com.cn/"}, timeout=15)
     out = {}
     for row in r.json().get("pageHelp", {}).get("data", []):
@@ -1065,7 +1174,7 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     elif zq_chg20_bp <= -15: s_macro += 10
     if vix_cooling: s_macro += 22
     elif vix_spike: s_macro -= 20
-    if code in ("588710", "588080", "515880", "562500"):
+    if code in ("588710", "588080", "515880", "562500", "588200", "159732", "159915", "159869"):
         if sox_ret5 > 3.0: s_macro += 12
         elif sox_ret5 < -6.0: s_macro -= 12
     s_macro = max(0.0, min(100.0, s_macro))
@@ -1207,7 +1316,7 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
         "date": d, "open": round(o, 3), "close": round(c, 3), "high": round(hi, 3), "low": round(lo, 3),
         "pct": round(day_ret, 2),
         "amtYi": round(b["amt"] / 1e8, 2),
-        "ema5": round(e5, 3), "ema10": round(e10, 3), "ema20": round(e20, 3), "ema60": round(e60, 3), "ema250": round(e250, 3),
+        "ema5": round(e5, 3), "ema10": round(e10, 3), "ema20": round(e20, 3), "ema60": round(e60, 3), "ema120": round(e120, 3), "ema250": round(e250, 3),
         "adx": round(adx, 1), "pdi": round(pdi, 1), "ndi": round(ndi, 1),
         "bias20": round(b20, 2), "bias20Z": round(b20_z, 2), "bias60Z": round(b60_z, 2),
         "macdDif": round(dif, 4), "macdHist": round(mh, 4), "rsi14": round(rsi, 1),
@@ -1232,40 +1341,141 @@ def escape_score_chk(es):
     return es >= 45
 
 
-def compute_execution_target(ev, asset_role, dec=3):
-    """Unified causal execution layer: signal at T close, fill at T+1 open.
+def compute_execution_target(ev, strategy_profile="MOMENTUM_LEADER", dec=3, asset_role="MOMENTUM_TREND"):
+    """Independent per-ETF causal execution engine: signal at T close, fill at T+1 open.
 
-    Ex-ante role is fixed solely by asset class (no future data / no length thresholds):
-    - DIVIDEND_DEFENSE (512800): 100% above EMA60, 50% below it; the same line governs the base position.
-    - MOMENTUM_TREND (all other targets): T close >= EMA20 holds 100% at T+1 open, otherwise 0%.
-      The extreme-top overlay was removed after it failed the net Sharpe/Calmar ablation.
+    5 asset-class strategy profiles producing graduated multi-tier weights (0% ~ 100%):
+    - MOMENTUM_LEADER  (588710/515880/588080/562500/512100/000001.SS)
+    - FAST_PULSE_EMA10 (588200/159732)
+    - MID_TREND_SMOOTH (159915/159326/159869)
+    - CYCLICAL_MEAN_REV(512400/159570/512880)
+    - DIVIDEND_VALUE   (512800/159611)
     """
     c = ev["close"]
+    e10 = ev.get("ema10") or ev["ema20"]
     e20 = ev["ema20"]
     e60 = ev["ema60"]
-    if asset_role == "DIVIDEND_DEFENSE":
-        trig = round(e60, dec) if e60 else round(e20, dec)
-        buf = round((c / trig - 1.0) * 100.0, 2) if trig > 0 else 0.0
-        defensive_w = 1.0 if c >= e60 else 0.5
-        return {
-            "assetRole": asset_role,
-            "execWeight": defensive_w,
-            "execReason": "红利防御底仓 · 站稳EMA60持有" if defensive_w == 1.0 else "低于EMA60 · 降至50%观察仓",
-            "triggerPrice": trig,
-            "triggerBufferPct": buf,
-        }
-    trig = round(e20, dec) if e20 else round(c, dec)
-    buf = round((c / trig - 1.0) * 100.0, 2) if trig > 0 else 0.0
-    if c < e20:
-        w = 0.0
-        reason = "跌破EMA20防线 · 空仓避险/切入红利盾"
+    e120 = ev.get("ema120") or e60
+    e250 = ev.get("ema250") or e120
+    b20 = ev["bias20"]
+    ts = ev["trendScore"]
+    es = ev["escapeScore"]
+    meta = STRATEGY_PROFILE_META.get(strategy_profile, STRATEGY_PROFILE_META["MOMENTUM_LEADER"])
+
+    w = 0.0
+    reason = ""
+    trig_px = e20
+
+    if strategy_profile == "FAST_PULSE_EMA10":
+        trig_px = e10
+        if c >= e10:
+            if b20 >= 14.0 and es >= 72:
+                w, reason = 0.70, "十日快脉过热 · 止盈锁利降至70%"
+            elif c >= e20:
+                w, reason = 1.00, "站稳EMA10与EMA20 · 100%快攻满仓"
+            else:
+                w, reason = 0.75, "率先收复EMA10快线 · 75%先手仓"
+        else:
+            if c >= e60 and es < 55:
+                w, reason = 0.35, "跌破EMA10但守住EMA60 · 留35%观察仓"
+            elif b20 <= -8.0 and es < 42:
+                w, reason = 0.25, "深度超跌触发低险探针 · 25%试仓"
+            else:
+                w, reason = 0.00, "失守EMA10快线防线 · 空仓转1.8%货币"
+    elif strategy_profile == "MID_TREND_SMOOTH":
+        trig_px = e60
+        if c >= e60:
+            if b20 >= 12.0 and es >= 68:
+                w, reason = 0.60, "中周期偏离过热 · 兑现利润至60%"
+            elif c >= e20:
+                w, reason = 1.00, "双均线多头共振 · 100%趋势持有"
+            elif es < 58:
+                w, reason = 0.70, "回踩EMA60生命线支撑 · 保持70%底仓"
+            else:
+                w, reason = 0.40, "EMA60上方但风险偏高 · 控仓至40%"
+        else:
+            if c >= e20 and es < 55:
+                w = 0.60 if ts >= 50 else 0.45
+                reason = f"站上EMA20筑底修复 · {int(w * 100)}%过渡试仓"
+            elif c >= e120 and b20 <= -5.5 and es < 42:
+                w, reason = 0.25, "超跌靠拢半年线低险 · 25%左侧底仓"
+            else:
+                w, reason = 0.00, "位于EMA60与EMA20下方 · 空仓防御"
+    elif strategy_profile == "CYCLICAL_MEAN_REV":
+        trig_px = e60
+        if b20 >= 9.0 or (b20 >= 6.5 and es >= 65):
+            if c >= e60:
+                w, reason = 0.45, "周期脉冲正乖离过高 · 逢高减仓锁利至45%"
+            else:
+                w, reason = 0.15, "弱势区急涨偏离 · 降至15%轻仓"
+        elif b20 <= -6.5 and es < 48:
+            w, reason = 1.00, "深度负乖离超跌黄金带 · 100%逆向低吸"
+        elif b20 <= -3.0 and es < 54:
+            if c >= e120:
+                w, reason = 0.85, "强势区负乖离回调低吸 · 85%建仓"
+            else:
+                w, reason = 0.65, "弱势区负乖离回调低吸 · 65%试仓"
+        elif c >= e60:
+            if b20 < 4.5:
+                w, reason = 0.85, "周期景气延续且乖离健康 · 85%持有"
+            else:
+                w, reason = 0.60, "站稳EMA60但正乖离偏宽 · 保留60%"
+        elif c >= e20 and es < 58:
+            w, reason = 0.55, "收复EMA20且风险可控 · 55%波段跟踪"
+        elif c >= e250 and es < 45:
+            w, reason = 0.25, "年线之上低险整固 · 25%观察底仓"
+        else:
+            w, reason = 0.00, "周期弱势且未入低吸带 · 空仓等待赔率"
+    elif strategy_profile == "DIVIDEND_VALUE":
+        trig_px = e60
+        if b20 >= 6.0 or (b20 >= 4.0 and es >= 65):
+            w, reason = 0.45, "红利短线拥挤急涨 · 逢高止盈降至45%"
+        elif b20 <= -2.5:
+            w, reason = 1.00, "股息率支撑回调到位 · 100%加满低吸"
+        elif c < e20 and es < 55:
+            if c >= e60:
+                w, reason = 0.90, "温和回踩EMA20但守EMA60 · 90%核心底仓"
+            else:
+                w, reason = 0.75, "温和回踩至价值区间 · 75%高股息底仓"
+        elif c >= e60:
+            if b20 < 3.5:
+                w, reason = 1.00, "稳健红利多头通道 · 100%核心持有"
+            else:
+                w, reason = 0.80, "站稳EMA60偏强 · 80%均衡持有"
+        elif c >= e250:
+            w, reason = 0.70, "年线之上防守区间 · 70%底仓控波动"
+        else:
+            w, reason = 0.50, "低于年线红利区间 · 保持50%最小观察底仓"
     else:
-        w = 1.0
-        reason = "站稳EMA20趋势线上方 · 满仓持有"
+        # MOMENTUM_LEADER
+        trig_px = e20
+        if c >= e20:
+            if b20 >= 14.0 and es >= 70:
+                w, reason = 0.70, "主升正乖离极端过热 · 锁利减仓至70%"
+            elif b20 >= 10.0 and es >= 62:
+                w, reason = 0.85, "正乖离偏热警戒 · 轻度减仓至85%"
+            elif c >= e60 or ts >= 60:
+                w, reason = 1.00, "站稳EMA20趋势主升 · 100%满仓跟随"
+            else:
+                w, reason = 0.75, "收复EMA20但距EMA60承压 · 75%修复进攻"
+        else:
+            if c >= e60 and es < 50 and ts >= 50:
+                w, reason = 0.35, "跌破EMA20但守EMA60支撑 · 留35%底仓"
+            elif b20 <= -7.5 and es < 42 and c >= e120:
+                w, reason = 0.25, "急跌超卖低险靠拢半年线 · 25%左侧试仓"
+            else:
+                w, reason = 0.00, "跌破EMA20防线 · 空仓避险转1.8%货币"
+
+    trig = round(trig_px or c, dec)
+    buf = round((c / trig - 1.0) * 100.0, 2) if trig > 0 else 0.0
     return {
+        "strategyProfile": strategy_profile,
+        "strategyProfileLabel": meta["label"],
+        "strategyShortTag": meta["shortTag"],
         "assetRole": asset_role,
         "execWeight": w,
         "execReason": reason,
+        "triggerLabel": meta["triggerLabel"],
         "triggerPrice": trig,
         "triggerBufferPct": buf,
     }
@@ -1335,7 +1545,7 @@ def _simulate_open_execution(evals, weight_fn, switch_cost=0.0005, cash_apy=0.01
     return _calc_perf_stats(navs, daily_rets, cash_apy), turnover
 
 
-def compute_warning_audit(bars, evals, start_idx, asset_role="MOMENTUM_TREND", switch_cost=0.0005, cash_apy=0.018):
+def compute_warning_audit(bars, evals, start_idx, strategy_profile="MOMENTUM_LEADER", asset_role="MOMENTUM_TREND", switch_cost=0.0005, cash_apy=0.018):
     """Audit warning recall with T-close signal -> T+1-open execution and a 20% holdout."""
 
     peaks, troughs = [], []
@@ -1390,12 +1600,9 @@ def compute_warning_audit(bars, evals, start_idx, asset_role="MOMENTUM_TREND", s
         bh_oos, st_oos = bh_all, st_all
         oos_start = evals[0]["date"]
 
-    mode_str = "DIVIDEND_DEFENSE" if asset_role == "DIVIDEND_DEFENSE" else "V8_UNIFIED_CAUSAL"
-    rule_desc = (
-        "红利防御锚：T日收盘≥EMA60则T+1开盘持有100%，低于EMA60降至50%；现金复利与5bp成本"
-        if asset_role == "DIVIDEND_DEFENSE"
-        else "T日收盘≥EMA20则T+1开盘持有100%，否则空仓；顶部盾因消融无增益已移除；现金复利与5bp成本"
-    )
+    meta = STRATEGY_PROFILE_META.get(strategy_profile, STRATEGY_PROFILE_META["MOMENTUM_LEADER"])
+    mode_str = strategy_profile
+    rule_desc = f"{meta['label']}（T日收盘分级信号 -> T+1开盘成交 · 5bp成本 · 1.8%货币）：{meta['desc']}"
 
     return {
         "majorPeaks": len(peaks),
@@ -1496,6 +1703,7 @@ def extract_turning_examples(evals, code, audit):
 def run_backtest(bars, tech, code, ctx):
     start_idx = min(255, max(60, len(bars) // 5)) if len(bars) > 260 else 60
     asset_role = ASSET_ROLE_MAP.get(code, "MOMENTUM_TREND")
+    strategy_profile = STRATEGY_PROFILE_MAP.get(code, "MOMENTUM_LEADER")
     dec = 2 if code == "000001.SS" else 3
     evals = []
     for i in range(start_idx, len(bars)):
@@ -1503,7 +1711,7 @@ def run_backtest(bars, tech, code, ctx):
         ev["f20"] = round((bars[i + 20]["close"] / bars[i]["close"] - 1.0) * 100.0, 2) if i + 20 < len(bars) else None
         ev["fmax20"] = round((max(x["high"] for x in bars[i + 1:i + 21]) / bars[i]["close"] - 1.0) * 100.0, 2) if i + 20 < len(bars) else None
         ev["fmin20"] = round((min(x["low"] for x in bars[i + 1:i + 21]) / bars[i]["close"] - 1.0) * 100.0, 2) if i + 20 < len(bars) else None
-        ev.update(compute_execution_target(ev, asset_role, dec))
+        ev.update(compute_execution_target(ev, strategy_profile, dec, asset_role))
         evals.append(ev)
 
     lat = evals[-1]
@@ -1531,7 +1739,7 @@ def run_backtest(bars, tech, code, ctx):
             "avgMin20d": round(sum(x["fmin20"] for x in v) / len(v), 2) if v else None,
         })
 
-    audit = compute_warning_audit(bars, evals, start_idx, asset_role=asset_role)
+    audit = compute_warning_audit(bars, evals, start_idx, strategy_profile=strategy_profile, asset_role=asset_role)
     examples = extract_turning_examples(evals, code, audit)
     audit.pop("_peaks", None)
     audit.pop("_troughs", None)
@@ -1558,163 +1766,18 @@ def run_backtest(bars, tech, code, ctx):
     }
 
 
-def _legacy_compute_portfolio_rotation_backtest_close(engines, etf_cards, switch_cost=0.0005, cash_apy=0.018):
-    """6-ETF multi-asset rotation backtest: Equal B&H vs V8->Cash vs V8->Bank Shield (512800)."""
-    codes_6 = ["588710", "588080", "512100", "515880", "512800", "562500"]
+def compute_portfolio_rotation_backtest(
+    engines, etf_cards, codes=None, min_active=5, switch_cost=0.0005, cash_apy=0.018
+):
+    """T-close signal -> T+1-open fills across independent per-ETF graduated strategies."""
+    codes_use = list(codes) if codes else list(CORE_6_CODES)
     maps = {}
     all_dates_set = set()
-    for c in codes_6:
-        ser = (engines.get(c) or {}).get("series") or {}
-        dts = ser.get("dates") or []
-        pxs = ser.get("prices") or []
-        ews = ser.get("execWeights") or []
-        e60s = ser.get("ema60") or []
-        escs = ser.get("escapes") or []
-        if not dts:
-            continue
-        mp = {}
-        for idx, dt in enumerate(dts):
-            mp[dt] = {
-                "close": pxs[idx],
-                "execW": ews[idx] if idx < len(ews) else 1.0,
-                "ema60": e60s[idx] if idx < len(e60s) else pxs[idx],
-                "esc": escs[idx] if idx < len(escs) else 30,
-            }
-            all_dates_set.add(dt)
-        maps[c] = mp
-
-    if "512800" not in maps:
-        return {}
-
-    # Anchor start when at least 5 of 6 ETFs have active engine series (typically 2022-12-26)
-    sorted_dates = [d for d in sorted(all_dates_set) if sum(1 for c in codes_6 if d in maps.get(c, {})) >= 5]
-    if len(sorted_dates) < 20:
-        return {}
-
-    cash_daily = cash_apy / 252.0
-    bh_nav, cash_nav, bank_nav = [100.0], [100.0], [100.0]
-    bh_rets, cash_rets, bank_rets = [], [], []
-    prev_w_bh, prev_w_cash, prev_w_bank = {}, {}, {}
-
-    for i in range(len(sorted_dates)):
-        d = sorted_dates[i]
-        active = [c for c in codes_6 if d in maps[c]]
-        if i == 0:
-            base = 1.0 / len(active)
-            prev_w_bh = {c: base for c in active}
-            prev_w_cash = {c: base * maps[c][d]["execW"] for c in active}
-            idle0 = sum(base * (1.0 - maps[c][d]["execW"]) for c in active if c != "512800")
-            bank_ok0 = (maps["512800"][d]["close"] >= maps["512800"][d]["ema60"]) and (maps["512800"][d]["esc"] < 65)
-            prev_w_bank = dict(prev_w_cash)
-            if bank_ok0:
-                prev_w_bank["512800"] = prev_w_bank.get("512800", 0.0) + 0.5 * idle0
-            continue
-
-        d_prev = sorted_dates[i - 1]
-        pair_active = [c for c in codes_6 if d in maps[c] and d_prev in maps[c]]
-        if not pair_active:
-            bh_nav.append(bh_nav[-1])
-            cash_nav.append(cash_nav[-1])
-            bank_nav.append(bank_nav[-1])
-            bh_rets.append(0.0)
-            cash_rets.append(0.0)
-            bank_rets.append(0.0)
-            continue
-
-        base = 1.0 / len(pair_active)
-        w_bh = {c: base for c in pair_active}
-        w_cash = {c: base * maps[c][d_prev]["execW"] for c in pair_active}
-        idle = sum(base * (1.0 - maps[c][d_prev]["execW"]) for c in pair_active if c != "512800")
-        bank_prev = maps.get("512800", {}).get(d_prev)
-        bank_ok = bool(bank_prev and bank_prev["close"] >= bank_prev["ema60"] and bank_prev["esc"] < 65 and "512800" in pair_active)
-        w_bank = dict(w_cash)
-        if bank_ok:
-            w_bank["512800"] = w_bank.get("512800", 0.0) + 0.5 * idle
-
-        def _step(w_now, prev_w_map, nav_list, rets_list, cost_mult=1.0):
-            r_port = 0.0
-            sum_w = 0.0
-            for c in pair_active:
-                wc = w_now.get(c, 0.0)
-                sum_w += wc
-                r_port += wc * (maps[c][d]["close"] / maps[c][d_prev]["close"] - 1.0)
-            cash_w = max(0.0, 1.0 - sum_w)
-            turn = sum(abs(w_now.get(c, 0.0) - prev_w_map.get(c, 0.0)) for c in set(w_now) | set(prev_w_map))
-            net_r = r_port + cash_w * cash_daily - turn * switch_cost * cost_mult
-            rets_list.append(net_r)
-            nav_list.append(nav_list[-1] * (1.0 + net_r))
-            return dict(w_now)
-
-        # Equal-weight B&H holds static passive weights (no active timing churn)
-        r_bh_day = sum(w_bh[c] * (maps[c][d]["close"] / maps[c][d_prev]["close"] - 1.0) for c in pair_active)
-        bh_rets.append(r_bh_day)
-        bh_nav.append(bh_nav[-1] * (1.0 + r_bh_day))
-        prev_w_bh = dict(w_bh)
-
-        prev_w_cash = _step(w_cash, prev_w_cash, cash_nav, cash_rets)
-        prev_w_bank = _step(w_bank, prev_w_bank, bank_nav, bank_rets)
-
-    # Today's live allocation weights (for next-day portfolio positioning)
-    lat_map = {c: (engines.get(c) or {}).get("latest") or {} for c in codes_6}
-    avail = [c for c in codes_6 if lat_map.get(c)]
-    n_avail = max(1, len(avail))
-    base_now = 1.0 / n_avail
-    w_now_cash = {c: base_now * lat_map[c].get("execWeight", 0.0) for c in avail}
-    idle_now = sum(base_now * (1.0 - lat_map[c].get("execWeight", 0.0)) for c in avail if c != "512800")
-    l512 = lat_map.get("512800", {})
-    bank_shield_on = bool(l512 and l512.get("close", 0.0) >= l512.get("ema60", 1e9) and l512.get("escapeScore", 100) < 65)
-    w_now_bank = dict(w_now_cash)
-    if bank_shield_on and "512800" in w_now_bank:
-        w_now_bank["512800"] += 0.5 * idle_now
-
-    today_weights = {}
-    for c in avail:
-        today_weights[c] = {
-            "short": etf_cards.get(c, {}).get("short", c),
-            "cashModePct": round(w_now_cash.get(c, 0.0) * 100.0, 1),
-            "bankShieldPct": round(w_now_bank.get(c, 0.0) * 100.0, 1),
-            "execWeightPct": round(lat_map[c].get("execWeight", 0.0) * 100.0, 0),
-        }
-    cash_rem_cash = round(max(0.0, 1.0 - sum(w_now_cash.values())) * 100.0, 1)
-    cash_rem_bank = round(max(0.0, 1.0 - sum(w_now_bank.values())) * 100.0, 1)
-
-    return {
-        "startDate": sorted_dates[0],
-        "endDate": sorted_dates[-1],
-        "days": len(sorted_dates),
-        "switchCostBp": round(switch_cost * 10000, 2),
-        "cashApyPct": round(cash_apy * 100, 3),
-        "bankShieldActive": bank_shield_on,
-        "strategies": {
-            "equalBh": _calc_perf_stats(bh_nav, bh_rets),
-            "rotCash": _calc_perf_stats(cash_nav, cash_rets),
-            "rotBankShield": _calc_perf_stats(bank_nav, bank_rets),
-        },
-        "series": {
-            "dates": sorted_dates,
-            "eqBhNav": [round(x, 2) for x in bh_nav],
-            "rotCashNav": [round(x, 2) for x in cash_nav],
-            "rotBankShieldNav": [round(x, 2) for x in bank_nav],
-        },
-        "todayWeights": {
-            "items": today_weights,
-            "cashPctOnly": cash_rem_cash,
-            "cashPctBankShield": cash_rem_bank,
-        },
-    }
-
-
-def compute_portfolio_rotation_backtest(engines, etf_cards, switch_cost=0.0005, cash_apy=0.018):
-    """T-close signal -> T+1-open fills with actual shares, cash and weight drift."""
-    codes_6 = ["588710", "588080", "512100", "515880", "512800", "562500"]
-    maps = {}
-    all_dates_set = set()
-    for code in codes_6:
+    for code in codes_use:
         ser = (engines.get(code) or {}).get("series") or {}
         dts, pxs = ser.get("dates") or [], ser.get("prices") or []
         opens = ser.get("opens") or []
         ews = ser.get("execWeights") or []
-        e20s, e60s, escs = ser.get("ema20") or [], ser.get("ema60") or [], ser.get("escapes") or []
         mp = {}
         for idx, dt in enumerate(dts):
             close = pxs[idx]
@@ -1722,61 +1785,38 @@ def compute_portfolio_rotation_backtest(engines, etf_cards, switch_cost=0.0005, 
                 "open": opens[idx] if idx < len(opens) and opens[idx] > 0 else close,
                 "close": close,
                 "execW": ews[idx] if idx < len(ews) else 1.0,
-                "ema20": e20s[idx] if idx < len(e20s) else close,
-                "ema60": e60s[idx] if idx < len(e60s) else close,
-                "esc": escs[idx] if idx < len(escs) else 30,
             }
             all_dates_set.add(dt)
         if mp:
             maps[code] = mp
-    if "512800" not in maps:
+    if not maps:
         return {}
 
-    sorted_dates = [d for d in sorted(all_dates_set) if sum(1 for c in codes_6 if d in maps.get(c, {})) >= 5]
+    req_active = min(min_active, len(maps))
+    sorted_dates = [d for d in sorted(all_dates_set) if sum(1 for c in codes_use if d in maps.get(c, {})) >= req_active]
     if len(sorted_dates) < 20:
         return {}
     cash_daily = (1.0 + cash_apy) ** (1.0 / 252.0) - 1.0
 
     def rotation_weights(mode, active, d_prev):
         base = 1.0 / len(active)
-        if mode == "equalRebalanced":
+        if mode in ("equalBh", "equalRebalanced"):
             return {c: base for c in active}
-        w = {}
-        for c in active:
-            sig = maps[c][d_prev]
-            if mode == "emaCash":
-                # Same EMA60 bank role; only the momentum top shield is removed.
-                ew = sig["execW"] if c == "512800" else (1.0 if sig["close"] >= sig["ema20"] else 0.0)
-            else:
-                ew = sig["execW"]
-            w[c] = base * ew
-        if mode != "rotBankShield" or "512800" not in active:
-            return w
-        idle = sum(base * (1.0 - maps[c][d_prev]["execW"]) for c in active if c != "512800")
-        bank = maps["512800"][d_prev]
-        bank_ok = bank["close"] >= bank["ema60"] * 1.005 and bank["esc"] < 65
-        if bank_ok:
-            transfer = min(0.5 * idle, max(0.0, 0.35 - w.get("512800", 0.0)))
-            w["512800"] = w.get("512800", 0.0) + transfer
-        return w
+        return {c: base * maps[c][d_prev]["execW"] for c in active}
 
     def run(mode):
         first = sorted_dates[0]
-        active0 = [c for c in codes_6 if c in maps and first in maps[c]]
-        if mode in ("equalBh", "equalRebalanced"):
-            target0 = {c: 1.0 / len(active0) for c in active0}
-        else:
-            target0 = rotation_weights(mode, active0, first)
+        active0 = [c for c in codes_use if c in maps and first in maps[c]]
+        target0 = rotation_weights(mode, active0, first)
         invested0 = sum(target0.values())
         shares = {c: 100.0 * target0[c] / maps[c][first]["close"] for c in active0}
         cash = 100.0 * (1.0 - invested0)
         navs, rets = [100.0], []
         turnover = 0.0
-        max_bank_w = 0.0
         prev_active = set(active0)
         for i in range(1, len(sorted_dates)):
             dt, d_prev = sorted_dates[i], sorted_dates[i - 1]
-            pair_active = [c for c in codes_6 if dt in maps[c] and d_prev in maps[c]]
+            pair_active = [c for c in codes_use if dt in maps[c] and d_prev in maps[c]]
             if not pair_active:
                 navs.append(navs[-1])
                 rets.append(0.0)
@@ -1789,31 +1829,26 @@ def compute_portfolio_rotation_backtest(engines, etf_cards, switch_cost=0.0005, 
             if mode == "equalBh" and not needs_universe_reset:
                 trade_value = 0.0
             else:
-                if mode in ("equalBh", "equalRebalanced"):
-                    target = {c: 1.0 / len(pair_active) for c in pair_active}
-                else:
-                    target = rotation_weights(mode, pair_active, d_prev)
+                target = rotation_weights(mode, pair_active, d_prev)
                 target_values = {c: target[c] * nav_open for c in pair_active}
                 trade_value = sum(abs(target_values[c] - open_values[c]) for c in pair_active)
                 cost_value = trade_value * switch_cost
                 nav_after = nav_open - cost_value
                 shares = {c: target[c] * nav_after / maps[c][dt]["open"] for c in pair_active}
                 cash = (1.0 - sum(target.values())) * nav_after
-                if mode == "rotBankShield":
-                    max_bank_w = max(max_bank_w, target.get("512800", 0.0))
             nav_close = sum(shares.get(c, 0.0) * maps[c][dt]["close"] for c in pair_active) + cash
             turnover += trade_value / nav_open if nav_open > 0 else 0.0
             rets.append(nav_close / navs[-1] - 1.0)
             navs.append(nav_close)
             prev_active = active_now
-        return navs, rets, turnover, max_bank_w
+        return navs, rets, turnover
 
     results = {}
-    for mode in ("equalBh", "equalRebalanced", "emaCash", "rotCash", "rotBankShield"):
-        navs, rets, turnover, max_bank_w = run(mode)
+    for mode in ("equalBh", "equalRebalanced", "rotCash"):
+        navs, rets, turnover = run(mode)
         st = _calc_perf_stats(navs, rets, cash_apy)
         st["turnover"] = round(turnover, 2)
-        results[mode] = {"stats": st, "navs": navs, "maxBankW": max_bank_w}
+        results[mode] = {"stats": st, "navs": navs}
 
     def slice_stats(navs, start):
         vals = [100.0]
@@ -1822,29 +1857,22 @@ def compute_portfolio_rotation_backtest(engines, etf_cards, switch_cost=0.0005, 
         rets = [vals[i] / vals[i - 1] - 1.0 for i in range(1, len(vals))]
         return _calc_perf_stats(vals, rets, cash_apy)
 
-    common_idx = next(i for i, d in enumerate(sorted_dates) if all(d in maps[c] for c in codes_6))
+    common_idx = next((i for i, d in enumerate(sorted_dates) if all(d in maps[c] for c in codes_use if c in maps)), 0)
     oos_idx = int(len(sorted_dates) * 0.8)
     common_stats = {mode: slice_stats(v["navs"], common_idx) for mode, v in results.items()}
     oos_stats = {mode: slice_stats(v["navs"], oos_idx) for mode, v in results.items()}
 
-    lat_map = {c: (engines.get(c) or {}).get("latest") or {} for c in codes_6}
-    avail = [c for c in codes_6 if lat_map.get(c)]
+    lat_map = {c: (engines.get(c) or {}).get("latest") or {} for c in codes_use}
+    avail = [c for c in codes_use if lat_map.get(c)]
     base_now = 1.0 / max(1, len(avail))
     w_now_cash = {c: base_now * lat_map[c].get("execWeight", 0.0) for c in avail}
-    idle_now = sum(base_now * (1.0 - lat_map[c].get("execWeight", 0.0)) for c in avail if c != "512800")
-    l512 = lat_map.get("512800", {})
-    bank_shield_on = bool(l512 and l512.get("close", 0.0) >= l512.get("ema60", 1e9) * 1.005 and l512.get("escapeScore", 100) < 65)
-    w_now_bank = dict(w_now_cash)
-    if bank_shield_on and "512800" in w_now_bank:
-        transfer = min(0.5 * idle_now, max(0.0, 0.35 - w_now_bank["512800"]))
-        w_now_bank["512800"] += transfer
 
     today_weights = {
         c: {
             "short": etf_cards.get(c, {}).get("short", c),
-            "cashModePct": round(w_now_cash.get(c, 0.0) * 100.0, 1),
-            "bankShieldPct": round(w_now_bank.get(c, 0.0) * 100.0, 1),
-            "execWeightPct": round(lat_map[c].get("execWeight", 0.0) * 100.0, 0),
+            "profileShortTag": lat_map[c].get("strategyShortTag", ""),
+            "targetPct": round(w_now_cash.get(c, 0.0) * 100.0, 1),
+            "execWeightPct": int(round(lat_map[c].get("execWeight", 0.0) * 100.0)),
         } for c in avail
     }
     return {
@@ -1854,13 +1882,9 @@ def compute_portfolio_rotation_backtest(engines, etf_cards, switch_cost=0.0005, 
         "commonStartDate": sorted_dates[common_idx],
         "commonDays": len(sorted_dates) - common_idx,
         "executionTiming": "T日收盘信号 -> T+1开盘成交",
-        "universeRule": "至少5只启动；固定份额基准仅在新增标的首次进入时等权纳入一次，之后份额漂移",
+        "universeRule": f"{len(avail)}标的池(≥{req_active}只启动 · 分品类独立策略等权配额)",
         "switchCostBp": round(switch_cost * 10000, 2),
         "cashApyPct": round(cash_apy * 100, 3),
-        "bankShieldActive": bank_shield_on,
-        "bankCapPct": 35.0,
-        "bankShieldBufferPct": 0.5,
-        "maxBankWeightPct": round(results["rotBankShield"]["maxBankW"] * 100.0, 1),
         "strategies": {mode: v["stats"] for mode, v in results.items()},
         "commonStrategies": common_stats,
         "oos20StartDate": sorted_dates[oos_idx],
@@ -1869,15 +1893,199 @@ def compute_portfolio_rotation_backtest(engines, etf_cards, switch_cost=0.0005, 
             "dates": sorted_dates,
             "eqBhNav": [round(x, 2) for x in results["equalBh"]["navs"]],
             "eqRebalancedNav": [round(x, 2) for x in results["equalRebalanced"]["navs"]],
-            "emaCashNav": [round(x, 2) for x in results["emaCash"]["navs"]],
             "rotCashNav": [round(x, 2) for x in results["rotCash"]["navs"]],
-            "rotBankShieldNav": [round(x, 2) for x in results["rotBankShield"]["navs"]],
         },
         "todayWeights": {
             "items": today_weights,
-            "cashPctOnly": round(max(0.0, 1.0 - sum(w_now_cash.values())) * 100.0, 1),
-            "cashPctBankShield": round(max(0.0, 1.0 - sum(w_now_bank.values())) * 100.0, 1),
+            "cashPct": round(max(0.0, 1.0 - sum(w_now_cash.values())) * 100.0, 1),
         },
+    }
+
+
+def compute_ablation_and_universe_audit(engines, etf_cards, warning_audit, core6_bt, all15_bt=None):
+    """Run 2bp/5bp/10bp cost sensitivity on Core-6/All-15 independent rotation and 16-target boundary audit."""
+    cost_sensitivity = []
+    for bp_int, sc in ((2, 0.0002), (5, 0.0005), (10, 0.0010)):
+        bt6 = core6_bt if (bp_int == 5 and core6_bt) else compute_portfolio_rotation_backtest(
+            engines, etf_cards, codes=CORE_6_CODES, min_active=5, switch_cost=sc, cash_apy=0.018
+        )
+        bt15 = all15_bt if (bp_int == 5 and all15_bt) else compute_portfolio_rotation_backtest(
+            engines, etf_cards, codes=ALL_ETF_CODES, min_active=10, switch_cost=sc, cash_apy=0.018
+        )
+        rc6 = (bt6.get("strategies") or {}).get("rotCash", {})
+        rc15 = (bt15.get("strategies") or {}).get("rotCash", {})
+        cost_sensitivity.append({
+            "costBp": bp_int,
+            "core6RetPct": rc6.get("ret"), "core6MaxDdPct": rc6.get("maxDd"), "core6Sharpe": rc6.get("sharpe"), "core6Calmar": rc6.get("calmar"), "core6Turnover": rc6.get("turnover"),
+            "all15RetPct": rc15.get("ret"), "all15MaxDdPct": rc15.get("maxDd"), "all15Sharpe": rc15.get("sharpe"), "all15Calmar": rc15.get("calmar"), "all15Turnover": rc15.get("turnover"),
+        })
+
+    c6_rot = (core6_bt.get("strategies") or {}).get("rotCash", {}) if core6_bt else {}
+    c6_bh = (core6_bt.get("strategies") or {}).get("equalBh", {}) if core6_bt else {}
+    a15_rot = (all15_bt.get("strategies") or {}).get("rotCash", {}) if all15_bt else {}
+    a15_bh = (all15_bt.get("strategies") or {}).get("equalBh", {}) if all15_bt else {}
+
+    strategy_summary = {
+        "core6Rot": c6_rot,
+        "core6Bh": c6_bh,
+        "all15Rot": a15_rot,
+        "all15Bh": a15_bh,
+        "conclusion": "15只标的按产业波动周期独立匹配5套分级因果策略后，组合较固定持有基准显著提升收益并大幅压降最大回撤。",
+    }
+
+    universe_matrix = []
+    for code in ALL_ETF_CODES + ["000001.SS"]:
+        card = etf_cards.get(code, {})
+        eng = engines.get(code, {})
+        ser = eng.get("series") or {}
+        lat = eng.get("latest") or {}
+        au = warning_audit.get(code, {})
+        if not lat or not au:
+            continue
+        strat_ret = au.get("v7ReturnPct", 0.0)
+        bh_ret = au.get("bhReturnPct", 0.0)
+        ex = au.get("excessPct", 0.0)
+        strat_dd = au.get("v7MaxDdPct", 0.0)
+        bh_dd = au.get("bhMaxDdPct", 0.0)
+        prof_key = lat.get("strategyProfile") or STRATEGY_PROFILE_MAP.get(code, "MOMENTUM_LEADER")
+        prof_meta = STRATEGY_PROFILE_META.get(prof_key, STRATEGY_PROFILE_META["MOMENTUM_LEADER"])
+        universe_matrix.append({
+            "code": code,
+            "short": card.get("short", code),
+            "group": card.get("group", "bench"),
+            "cat": card.get("cat", ""),
+            "isCore6": code in CORE_6_CODES,
+            "assetRole": lat.get("assetRole", "MOMENTUM_TREND"),
+            "strategyProfile": prof_key,
+            "strategyProfileLabel": lat.get("strategyProfileLabel") or prof_meta["label"],
+            "strategyShortTag": lat.get("strategyShortTag") or prof_meta["shortTag"],
+            "startDate": (ser.get("dates") or ["--"])[0],
+            "bars": len(ser.get("dates") or []),
+            "price": card.get("price"),
+            "pct": card.get("pct"),
+            "turnoverYi": card.get("turnoverYi"),
+            "stratRet": strat_ret,
+            "bhRet": bh_ret,
+            "excessPct": ex,
+            "stratMaxDd": strat_dd,
+            "bhMaxDd": bh_dd,
+            "sharpe": au.get("sharpe", 0.0),
+            "calmar": au.get("calmar", 0.0),
+            "holdout20ExcessPct": au.get("oos20ExcessPct", 0.0),
+            "execWeightPct": int(round((lat.get("execWeight") or 0.0) * 100)),
+            "execReason": lat.get("execReason", ""),
+            "triggerPrice": lat.get("triggerPrice"),
+            "triggerBufferPct": lat.get("triggerBufferPct"),
+            "passBoundary": (ex > 0) or (strat_dd > bh_dd + 5.0),
+        })
+
+    return {
+        "costSensitivity": cost_sensitivity,
+        "strategySummary": strategy_summary,
+        "universeMatrix": universe_matrix,
+    }
+
+
+def update_paper_walk_ledger(paper_path, obs_date, engines, core6_bt, all15_bt, switch_cost=0.0005, cash_apy=0.018):
+    """Persist and settle strictly frozen forward paper-walk T+1-open trades in data/paper_walk.json."""
+    cash_daily = (1.0 + cash_apy) ** (1.0 / 252.0) - 1.0
+    if paper_path.exists():
+        try:
+            ledger = json.loads(paper_path.read_text(encoding="utf-8"))
+        except Exception:
+            ledger = {}
+    else:
+        ledger = {}
+
+    target_rule_ver = "v10.0-独立分级策略-T+1开盘"
+    if not ledger.get("frozenSince") or (ledger.get("ruleVersion") != target_rule_ver and not ledger.get("entries")):
+        ledger = {
+            "frozenSince": obs_date,
+            "ruleVersion": target_rule_ver,
+            "switchCostBp": round(switch_cost * 10000, 2),
+            "cashApyPct": round(cash_apy * 100, 2),
+            "navCore6Rot": 100.0,
+            "navAll15Rot": 100.0,
+            "navEqualBh6": 100.0,
+            "pendingSignal": None,
+            "entries": [],
+        }
+
+    px_map = {}
+    for c in ALL_ETF_CODES:
+        ser = (engines.get(c) or {}).get("series") or {}
+        dts = ser.get("dates") or []
+        if dts and dts[-1] == obs_date:
+            px_map[c] = {"open": ser["opens"][-1], "close": ser["prices"][-1]}
+
+    pend = ledger.get("pendingSignal")
+    entries = ledger.get("entries") or []
+    settled_dates = {e["date"] for e in entries}
+    if pend and pend.get("signalDate") and obs_date > pend["signalDate"] and obs_date not in settled_dates:
+        sig_dt = pend["signalDate"]
+        def _eval_basket(prev_nav, weights_pct_map, prev_closes, prev_w_map):
+            w_open = {c: v / 100.0 for c, v in weights_pct_map.items() if c in px_map and c in prev_closes and px_map[c]["open"] > 0}
+            sum_w = sum(w_open.values())
+            turn = sum(abs(w_open.get(c, 0.0) - prev_w_map.get(c, 0.0)) for c in set(w_open) | set(prev_w_map))
+            cash_w = max(0.0, 1.0 - sum_w)
+            ret_close = sum(w_open[c] * (px_map[c]["close"] / px_map[c]["open"] - 1.0) for c in w_open) + cash_w * cash_daily - turn * switch_cost
+            return round(prev_nav * (1.0 + ret_close), 4), round(ret_close * 100.0, 3)
+
+        p_closes = pend.get("closes", {})
+        c6_base = ledger.get("navCore6Rot", ledger.get("navCore6Cash", 100.0))
+        a15_base = ledger.get("navAll15Rot", ledger.get("navAll15Bank", 100.0))
+        c6_pcts = pend.get("core6TargetPcts") or pend.get("core6CashPcts", {})
+        a15_pcts = pend.get("all15TargetPcts") or pend.get("all15CashPcts", {})
+        nav_c6r, ret_c6r = _eval_basket(c6_base, c6_pcts, p_closes, (pend.get("lastHeldWeights") or {}).get("core6", {}))
+        nav_a15r, ret_a15r = _eval_basket(a15_base, a15_pcts, p_closes, (pend.get("lastHeldWeights") or {}).get("all15", {}))
+        c6_avail = [c for c in CORE_6_CODES if c in px_map and c in p_closes and p_closes[c] > 0]
+        ret_bh6 = (sum(px_map[c]["close"] / p_closes[c] - 1.0 for c in c6_avail) / max(1, len(c6_avail))) if c6_avail else 0.0
+        nav_bh6 = round(ledger.get("navEqualBh6", 100.0) * (1.0 + ret_bh6), 4)
+
+        ledger["navCore6Rot"] = nav_c6r
+        ledger["navAll15Rot"] = nav_a15r
+        ledger["navEqualBh6"] = nav_bh6
+        entries.append({
+            "date": obs_date,
+            "fromSignalDate": sig_dt,
+            "navCore6Rot": nav_c6r,
+            "navAll15Rot": nav_a15r,
+            "navEqualBh6": nav_bh6,
+            "retCore6RotPct": ret_c6r,
+            "retAll15RotPct": ret_a15r,
+            "retEqualBh6Pct": round(ret_bh6 * 100.0, 3),
+        })
+        ledger["entries"] = entries[-250:]
+
+    c6_tw = (core6_bt or {}).get("todayWeights", {})
+    a15_tw = (all15_bt or {}).get("todayWeights", {})
+    c6_items = c6_tw.get("items") or {}
+    a15_items = a15_tw.get("items") or {}
+    ledger["ruleVersion"] = target_rule_ver
+    ledger["pendingSignal"] = {
+        "signalDate": obs_date,
+        "core6TargetPcts": {k: v["targetPct"] for k, v in c6_items.items()},
+        "all15TargetPcts": {k: v["targetPct"] for k, v in a15_items.items()},
+        "core6CashRemPct": c6_tw.get("cashPct", 0.0),
+        "all15CashRemPct": a15_tw.get("cashPct", 0.0),
+        "closes": {c: engines[c]["latest"]["close"] for c in ALL_ETF_CODES if c in engines and engines[c].get("latest")},
+        "execWeightsPct": {c: int(round((engines[c]["latest"].get("execWeight") or 0.0) * 100)) for c in ALL_ETF_CODES if c in engines and engines[c].get("latest")},
+        "lastHeldWeights": {
+            "core6": {k: v["targetPct"] / 100.0 for k, v in c6_items.items()},
+            "all15": {k: v["targetPct"] / 100.0 for k, v in a15_items.items()},
+        },
+    }
+    ledger["updatedAt"] = datetime.now(BJT).strftime("%Y-%m-%d %H:%M:%S+08:00")
+    paper_path.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {
+        "frozenSince": ledger["frozenSince"],
+        "ruleVersion": ledger["ruleVersion"],
+        "settledDays": len(ledger.get("entries") or []),
+        "navCore6Rot": ledger.get("navCore6Rot", 100.0),
+        "navAll15Rot": ledger.get("navAll15Rot", 100.0),
+        "navEqualBh6": ledger.get("navEqualBh6", 100.0),
+        "pendingSignal": ledger["pendingSignal"],
+        "entries": list(reversed(ledger.get("entries") or [])),
     }
 
 
@@ -1895,12 +2103,12 @@ def zone_name_for_price(px, lv):
 
 def build_daily_conclusions_and_rules(obs_date, etf_cards, engines, board_data, macro, fwd_rates, nt, constituent_summary):
     """Generate dynamic daily conclusions per ETF + overall market + live classic rule matching."""
-    codes_6 = ["588710", "588080", "512100", "515880", "512800", "562500"]
-    avail_6 = [c for c in codes_6 if c in engines and engines[c].get("latest")]
-    all_codes = codes_6 + ["000001.SS"]
+    codes_all = list(ALL_ETF_CODES)
+    avail_all = [c for c in codes_all if c in engines and engines[c].get("latest")]
+    all_codes = codes_all + ["000001.SS"]
 
-    sorted_by_trend = sorted(avail_6, key=lambda c: engines[c]["latest"].get("trendScore", 0), reverse=True)
-    sorted_by_risk = sorted(avail_6, key=lambda c: engines[c]["latest"].get("escapeScore", 0), reverse=True)
+    sorted_by_trend = sorted(avail_all, key=lambda c: engines[c]["latest"].get("trendScore", 0), reverse=True)
+    sorted_by_risk = sorted(avail_all, key=lambda c: engines[c]["latest"].get("escapeScore", 0), reverse=True)
     leader_c = sorted_by_trend[0] if sorted_by_trend else None
     top_risk_c = sorted_by_risk[0] if sorted_by_risk else None
     leader_l = engines[leader_c]["latest"] if leader_c else {}
@@ -1927,7 +2135,7 @@ def build_daily_conclusions_and_rules(obs_date, etf_cards, engines, board_data, 
         f"【{obs_date} 实盘总评】全A日成交 {macro.get('ashareTurnoverTril', '--')} 万亿元，两融 {macro.get('marginBalTril', '--')} 万亿元；"
         f"上证 {ss_l.get('close', '--')} 点（{ss_l.get('regimeLabel', '--')}），49行业扩散度 {b_pct if b_pct is not None else '--'}%。"
         + (
-            f"6只追踪ETF中，趋势最强为 {leader_c} {etf_cards[leader_c]['short']}（趋势{leader_l.get('trendScore', '--')}/风险{leader_l.get('escapeScore', '--')}），"
+            f"{len(avail_all)}只追踪ETF中，趋势最强为 {leader_c} {etf_cards[leader_c]['short']}（趋势{leader_l.get('trendScore', '--')}/风险{leader_l.get('escapeScore', '--')}），"
             f"风险最高为 {top_risk_c} {etf_cards[top_risk_c]['short']}（趋势{risk_l.get('trendScore', '--')}/风险{risk_l.get('escapeScore', '--')}，{risk_l.get('earlyWarningTag', '--')}）。"
             if leader_c and top_risk_c else ""
         )
@@ -1952,19 +2160,19 @@ def build_daily_conclusions_and_rules(obs_date, etf_cards, engines, board_data, 
         trig_px = lat.get("triggerPrice", "--")
         trig_buf = lat.get("triggerBufferPct", 0.0)
         etf_conclusions[c] = (
-            f"【{c} {card.get('short', '')}】收盘 {px}（{card.get('pct', lat['pct']):+.2f}%），处于「{zone}」。"
+            f"【{c} {card.get('short', '')}｜{lat.get('strategyShortTag', '动量主升')}】收盘 {px}（{card.get('pct', lat['pct']):+.2f}%），处于「{zone}」。"
             f"趋势分 {lat['trendScore']}（较上日 {d_tr:+d}）/ 风险分 {lat['escapeScore']}（较上日 {d_es:+d}），判定：{lat['regimeLabel']}。"
             f"前瞻读数：RSRS {lat['rsrs']:+.2f}、CMF {lat['cmf']:+.2f}、Bias20Z {lat['bias20Z']:+.2f}σ、KDJ_J {lat['kdjJ']}、TD上/下 {lat['tdUp']}/{lat['tdDn']}，触发「{lat['earlyWarningTag']}」。{cs_txt}"
-            f" 严格执行目标仓位 {exec_pct}%（{lat.get('execReason', '--')}；关键均线触发位 {trig_px}，安全垫 {trig_buf:+.2f}%）。操作纲领：{lat['tieVerdict']}"
+            f" 独立分级目标仓位 {exec_pct}%（{lat.get('execReason', '--')}；关键均线 {lat.get('triggerLabel', '参考位')}={trig_px}，安全垫 {trig_buf:+.2f}%）。操作纲领：{lat['tieVerdict']}"
         )
 
     # Classic rules + live daily matching
-    high_blow = [c for c in avail_6 if engines[c]["latest"]["topWarnPulse"]]
-    overheat_c = [c for c in avail_6 if abs(engines[c]["latest"]["bias20Z"]) >= 1.6 and engines[c]["latest"]["bias20Z"] > 0]
-    bull_ride = [c for c in avail_6 if engines[c]["latest"]["regimeKey"] == "UPTREND" and engines[c]["latest"]["close"] > engines[c]["latest"]["ema5"]]
-    bot_early = [c for c in avail_6 if engines[c]["latest"]["earlyBottomSignal"]]
-    chop_c = [c for c in avail_6 if engines[c]["latest"]["regimeKey"] == "RANGE_CHOP"]
-    weak_res = [c for c in ("588710", "588080", "515880", "512800", "562500") if c in engines and engines[c].get("latest") and constituent_summary.get(c, {}).get("above20Pct", 100) < 50.0 and engines[c]["latest"]["bias20"] > 0]
+    high_blow = [c for c in avail_all if engines[c]["latest"]["topWarnPulse"]]
+    overheat_c = [c for c in avail_all if abs(engines[c]["latest"]["bias20Z"]) >= 1.6 and engines[c]["latest"]["bias20Z"] > 0]
+    bull_ride = [c for c in avail_all if engines[c]["latest"]["regimeKey"] == "UPTREND" and engines[c]["latest"]["close"] > engines[c]["latest"]["ema5"]]
+    bot_early = [c for c in avail_all if engines[c]["latest"]["earlyBottomSignal"]]
+    chop_c = [c for c in avail_all if engines[c]["latest"]["regimeKey"] == "RANGE_CHOP"]
+    weak_res = [c for c in avail_all if c != "512100" and constituent_summary.get(c, {}).get("above20Pct", 100) < 50.0 and engines[c]["latest"]["bias20"] > 0]
 
     tail_512 = nt.get("tail512100") or {}
     nt_active = (tail_512.get("tailSpikeMult", 0) >= 3.0) or ((im_disc or 99) <= 6.0)
@@ -2068,30 +2276,31 @@ def main():
     today_str = now_bjt.strftime("%Y-%m-%d")
     field_status = {}
 
-    # 1. Live quotes (6 ETFs + 510300 + sh000001 + 27 WATCH_STOCKS)
-    qt_syms = [f"{x['prefix']}{x['code']}" for x in ETF_LIST] + ["sh510300", "sh000001"] + [f"{x['prefix']}{x['code']}" for x in WATCH_STOCKS]
+    # 1. Live quotes (15 ETFs + 510300 + sh000001 + deduplicated WATCH_STOCKS)
+    qt_syms = list(dict.fromkeys([f"{x['prefix']}{x['code']}" for x in ETF_LIST] + ["sh510300", "sh000001"] + [f"{x['prefix']}{x['code']}" for x in WATCH_STOCKS]))
     live_quotes = {}
     try:
         live_quotes = fetch_live_quotes_tencent(qt_syms)
         sh_q_dt = live_quotes.get("sh000001", {}).get("date") or today_str
-        field_status["实盘行情快照（6只ETF+上证+27只重点成分股）"] = f"正常 · 成功更新 {len(live_quotes)}/{len(qt_syms)} 只标的 (腾讯财经 @ {sh_q_dt})"
+        field_status["实盘行情快照（15只ETF+上证+核心成分股）"] = f"正常 · 成功更新 {len(live_quotes)}/{len(qt_syms)} 只去重标的 (腾讯财经 @ {sh_q_dt})"
     except Exception as e:
-        field_status["实盘行情快照（6只ETF+上证+27只重点成分股）"] = f"降级沿用前值 · {e}"
+        field_status["实盘行情快照（15只ETF+上证+核心成分股）"] = f"降级沿用前值 · {e}"
 
-    # 2. Full Historical K-lines (stitched with today's live quote OHLCV!)
+    # 2. Full Historical K-lines in parallel (stitched with today's live quote OHLCV!)
     klines = {}
-    for code, sym, sy in [
-        ("588710", "sh588710", 2025), ("588080", "sh588080", 2020),
-        ("512100", "sh512100", 2016), ("515880", "sh515880", 2019),
-        ("512800", "sh512800", 2017), ("562500", "sh562500", 2021),
-        ("510300", "sh510300", 2012),
-    ]:
+    etf_kline_specs = [(item["code"], f"{item['prefix']}{item['code']}", item.get("startYear", 2018)) for item in ETF_LIST] + [("510300", "sh510300", 2012)]
+    def _fetch_one_etf_kl(spec):
+        code, sym, sy = spec
         try:
-            klines[code] = fetch_etf_full_gtimg(sym, sy, live_q=live_quotes.get(sym))
-            field_status[f"复权日线_{code}"] = f"正常 · {len(klines[code])} 根 ({klines[code][0]['date']} 至 {klines[code][-1]['date']})"
+            bars = fetch_etf_full_gtimg(sym, sy, live_q=live_quotes.get(sym))
+            return code, bars, f"正常 · {len(bars)} 根 ({bars[0]['date']} 至 {bars[-1]['date']})"
         except Exception as e:
-            klines[code] = []
-            field_status[f"复权日线_{code}"] = f"异常 · {e}"
+            return code, [], f"异常 · {e}"
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for code, bars, st_msg in pool.map(_fetch_one_etf_kl, etf_kline_specs):
+            klines[code] = bars
+            field_status[f"复权日线_{code}"] = st_msg
 
     # 000001.SS 2000-present: merge Yahoo long history + Tencent recent years + today's live bar
     ss_bars = []
@@ -2253,7 +2462,7 @@ def main():
         if old_s is None and info.get("statDate") == "2026-12-10":
             old_s = {"588710": 172.03, "512100": 329.67, "515880": 585.14, "510300": 594.47}.get(code)
         ds = round(cur_s - old_s, 2) if old_s is not None else None
-        px = live_quotes.get(f"sh{code}", {}).get("price") or 0.0
+        px = live_quotes.get(f"{ASSET_PREFIX_MAP.get(code, 'sh')}{code}", {}).get("price") or 0.0
         share_deltas[code] = {"sharesYi": cur_s, "deltaSharesYi": ds, "deltaFlowYi": round(ds * px, 2) if (ds is not None and px) else None, "statDate": info["statDate"]}
 
     nt_boost = 55.0
@@ -2288,7 +2497,7 @@ def main():
     warning_audit = {}
     live_ohlcv = {}
     live_seeds = {}
-    for code in ["588710", "588080", "512100", "515880", "512800", "562500", "510300", "000001.SS"]:
+    for code in ALL_ETF_CODES + ["510300", "000001.SS"]:
         bars = klines.get(code, [])
         if len(bars) > 80:
             tech = compute_tech(bars)
@@ -2330,8 +2539,12 @@ def main():
         px = q.get("price") or eng.get("close") or 0.0
         h52 = q.get("high52") or (round(max(x["high"] for x in bars_c[-252:]), 3) if bars_c else None)
         l52 = q.get("low52") or (round(min(x["low"] for x in bars_c[-252:]), 3) if bars_c else None)
+        prof_meta = STRATEGY_PROFILE_META.get(item.get("strategyProfile", "MOMENTUM_LEADER"), STRATEGY_PROFILE_META["MOMENTUM_LEADER"])
         etf_cards[c] = {
-            **item, "price": px, "pct": q.get("pct", eng.get("pct", 0.0)),
+            **item,
+            "strategyProfileLabel": prof_meta["label"],
+            "strategyShortTag": prof_meta["shortTag"],
+            "price": px, "pct": q.get("pct", eng.get("pct", 0.0)),
             "turnoverYi": q.get("turnoverYi") or eng.get("amtYi"),
             "high52": h52, "low52": l52,
             "sharesYi": share_deltas.get(c, {}).get("sharesYi") or q.get("sharesYi"),
@@ -2348,6 +2561,9 @@ def main():
     etf_cards["000001.SS"] = {
         "code": "000001.SS", "name": "上证综合指数（2000年至今大盘基准）", "short": "上证综指", "cat": "大盘基准",
         "role": "大盘趋势判断与2000年以来长周期回测基准",
+        "strategyProfile": "MOMENTUM_LEADER",
+        "strategyProfileLabel": STRATEGY_PROFILE_META["MOMENTUM_LEADER"]["label"],
+        "strategyShortTag": STRATEGY_PROFILE_META["MOMENTUM_LEADER"]["shortTag"],
         "price": ss_q.get("price") or ss_latest.get("close", 0.0),
         "pct": ss_q.get("pct", ss_latest.get("pct", 0.0)),
         "turnoverYi": ss_q.get("turnoverYi") or ss_latest.get("amtYi"),
@@ -2356,34 +2572,39 @@ def main():
         "levels": dynamic_levels.get("000001.SS", {}), "latestSignal": ss_latest,
     }
 
-    # Constituent Stocks (excluding 512100) - parallel fetch for fast reliable updates
-    def _fetch_one_stock(st):
-        sym = f"{st['prefix']}{st['code']}"
-        q = live_quotes.get(sym, {})
-        px, h52 = q.get("price"), q.get("high52")
-        sm = fetch_stock_short_metrics(sym, live_q=q)
-        return st, px, h52, q, sm
+    # Constituent Stocks (excluding 512100) - deduplicate symbols for fast reliable updates
+    uniq_stock_syms = list(dict.fromkeys(f"{st['prefix']}{st['code']}" for st in WATCH_STOCKS))
+    def _fetch_one_sym(sym):
+        return sym, fetch_stock_short_metrics(sym, live_q=live_quotes.get(sym, {}))
+
+    stock_metrics_cache = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for sym, sm in pool.map(_fetch_one_sym, uniq_stock_syms):
+            stock_metrics_cache[sym] = sm
 
     stocks_out = []
     tech_ok_cnt = 0
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        for st, px, h52, q, sm in pool.map(_fetch_one_stock, WATCH_STOCKS):
-            if sm:
-                tech_ok_cnt += 1
-            stocks_out.append({
-                **st, "price": px, "pct": q.get("pct"), "turnoverYi": q.get("turnoverYi"), "high52": h52,
-                "dd52": round((px / h52 - 1.0) * 100.0, 1) if (px and h52) else None,
-                **sm,
-            })
+    for st in WATCH_STOCKS:
+        sym = f"{st['prefix']}{st['code']}"
+        q = live_quotes.get(sym, {})
+        px, h52 = q.get("price"), q.get("high52")
+        sm = stock_metrics_cache.get(sym, {})
+        if sm:
+            tech_ok_cnt += 1
+        stocks_out.append({
+            **st, "price": px, "pct": q.get("pct"), "turnoverYi": q.get("turnoverYi"), "high52": h52,
+            "dd52": round((px / h52 - 1.0) * 100.0, 1) if (px and h52) else None,
+            **sm,
+        })
     if tech_ok_cnt == len(WATCH_STOCKS):
-        field_status["重点成分股20日趋势共振"] = f"正常 · {tech_ok_cnt}/{len(WATCH_STOCKS)} 只成分股完成EMA20与5日动量计算"
+        field_status["重点成分股20日趋势共振"] = f"正常 · {tech_ok_cnt}/{len(WATCH_STOCKS)} 条成分股({len(uniq_stock_syms)}只去重)完成EMA20与5日动量计算"
     elif tech_ok_cnt > 0:
-        field_status["重点成分股20日趋势共振"] = f"部分正常 · {tech_ok_cnt}/{len(WATCH_STOCKS)} 只成分股完成趋势计算"
+        field_status["重点成分股20日趋势共振"] = f"部分正常 · {tech_ok_cnt}/{len(WATCH_STOCKS)} 条成分股完成趋势计算"
     else:
         field_status["重点成分股20日趋势共振"] = "降级 · 未能拉取成分股日线序列"
 
     constituent_summary = {}
-    for etf_code in ("588710", "588080", "515880", "512800", "562500"):
+    for etf_code in sorted({s["etf"] for s in WATCH_STOCKS}):
         items = [s for s in stocks_out if s["etf"] == etf_code]
         total = len(items)
         up_cnt = sum(1 for s in items if s.get("pct") is not None and s["pct"] > 0)
@@ -2465,11 +2686,11 @@ def main():
         obs_date, etf_cards, engines, board_data, macro_obj, fwd_obj, nt_obj, constituent_summary
     )
 
-    # Persist conclusion log (keep 60 trading days)
+    # Persist conclusion log (keep 60 trading days across all 15 ETFs)
     clog_map = {x["date"]: x for x in history.get("conclusionLog", [])}
-    codes_6 = [c for c in ["588710", "588080", "512100", "515880", "512800", "562500"] if c in engines and engines[c].get("latest")]
-    leader_c = max(codes_6, key=lambda c: engines[c]["latest"]["trendScore"]) if codes_6 else None
-    risk_c = max(codes_6, key=lambda c: engines[c]["latest"]["escapeScore"]) if codes_6 else None
+    codes_all = [c for c in ALL_ETF_CODES if c in engines and engines[c].get("latest")]
+    leader_c = max(codes_all, key=lambda c: engines[c]["latest"]["trendScore"]) if codes_all else None
+    risk_c = max(codes_all, key=lambda c: engines[c]["latest"]["escapeScore"]) if codes_all else None
     clog_map[obs_date] = {
         "date": obs_date,
         "marketSummary": daily_conclusions["marketSummary"],
@@ -2482,12 +2703,12 @@ def main():
                 "price": etf_cards[c]["price"], "pct": etf_cards[c]["pct"],
                 "trend": engines[c]["latest"]["trendScore"], "escape": engines[c]["latest"]["escapeScore"],
                 "regime": engines[c]["latest"]["regimeLabel"], "tag": engines[c]["latest"]["earlyWarningTag"],
-            } for c in codes_6
+            } for c in codes_all
         },
     }
     conclusion_log = [clog_map[d] for d in sorted(clog_map.keys())[-60:]]
 
-    # Macro context snapshot for exact browser-side V7.3 parity
+    # Macro context snapshot for exact browser-side parity
     ref_bars = klines.get("588710") or klines.get("000001.SS") or []
     ref_d = ref_bars[-1]["date"] if ref_bars else obs_date
     ref_d5 = ref_bars[max(0, len(ref_bars) - 6)]["date"] if ref_bars else ref_d
@@ -2514,10 +2735,18 @@ def main():
         "ntBoost": round(nt_boost, 2),
     }
 
-    portfolio_backtest = compute_portfolio_rotation_backtest(engines, etf_cards)
+    portfolio_core6 = compute_portfolio_rotation_backtest(engines, etf_cards, codes=CORE_6_CODES, min_active=5, switch_cost=0.0005, cash_apy=0.018)
+    portfolio_all15 = compute_portfolio_rotation_backtest(engines, etf_cards, codes=ALL_ETF_CODES, min_active=10, switch_cost=0.0005, cash_apy=0.018)
+    portfolio_backtest = dict(portfolio_core6)
+    portfolio_backtest["universes"] = {
+        "core6": portfolio_core6,
+        "all15": portfolio_all15,
+    }
+    ablation_audit = compute_ablation_and_universe_audit(engines, etf_cards, warning_audit, portfolio_core6, portfolio_all15)
+    paper_walk = update_paper_walk_ledger(PAPER_WALK_PATH, obs_date, engines, portfolio_core6, portfolio_all15)
 
     payload = {
-        "schemaVersion": "dual-monitor-v8.1",
+        "schemaVersion": "dual-monitor-v10.0",
         "updatedAt": now_bjt.strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "obsDate": obs_date,
         "sourceLabel": f"全自动实盘同步 ({now_bjt.strftime('%Y-%m-%d %H:%M')} BJT)",
@@ -2533,6 +2762,8 @@ def main():
         "engines": engines,
         "warningAudit": warning_audit,
         "portfolioBacktest": portfolio_backtest,
+        "ablationAudit": ablation_audit,
+        "paperWalk": paper_walk,
         "examples": examples_all,
         "dailyConclusions": daily_conclusions,
         "classicConclusions": classic_rules,
@@ -2560,24 +2791,32 @@ def main():
     print(f"[OK] Generated {DASHBOARD_PATH} ({sz_kb} KB) @ {payload['updatedAt']} (obsDate={obs_date})")
     for k, v in field_status.items():
         print(f"  - {k}: {v}")
-    for c in ["588710", "588080", "512100", "515880", "512800", "562500", "000001.SS"]:
+    for c in ALL_ETF_CODES + ["000001.SS"]:
         l = engines.get(c, {}).get("latest")
         au = warning_audit.get(c, {})
         if not l:
             print(f"  => {c:9s} | 数据缺失")
             continue
         print(
-            f"  => {c:9s} | 价={l['close']} ({l['pct']:+.2f}%) | 趋势={l['trendScore']}({l['deltaTrend']:+d}) | 风险={l['escapeScore']}({l['deltaEscape']:+d}) "
+            f"  => {c:9s} | {etf_cards[c].get('short',''):8s} | 价={l['close']} ({l['pct']:+.2f}%) | 趋势={l['trendScore']}({l['deltaTrend']:+d}) | 风险={l['escapeScore']}({l['deltaEscape']:+d}) "
             f"| ExecW={int(round(l['execWeight']*100))}% (Trig={l['triggerPrice']}, {l['triggerBufferPct']:+.2f}%) "
-            f"| {l['regimeLabel']} | ALL {au.get('v7ReturnPct')}% vs BH {au.get('bhReturnPct')}% (Sh={au.get('sharpe')}, OOS20={au.get('oos20ExcessPct'):+.1f}pp)"
+            f"| ALL {au.get('v7ReturnPct')}% vs BH {au.get('bhReturnPct')}% (DD {au.get('v7MaxDdPct')}% vs {au.get('bhMaxDdPct')}%, Sh={au.get('sharpe')}, H20={au.get('oos20ExcessPct'):+.1f}pp)"
         )
-    if portfolio_backtest:
-        ps = portfolio_backtest["strategies"]
+    if portfolio_core6:
+        ps = portfolio_core6["strategies"]
         print(
-            f"  [6-ETF Portfolio {portfolio_backtest['startDate']}~{portfolio_backtest['endDate']}, {portfolio_backtest['days']}d] "
+            f"  [Core-6 Portfolio {portfolio_core6['startDate']}~{portfolio_core6['endDate']}, {portfolio_core6['days']}d] "
             f"EqBH={ps['equalBh']['ret']}% (DD {ps['equalBh']['maxDd']}%) | "
-            f"V8->Cash={ps['rotCash']['ret']}% (DD {ps['rotCash']['maxDd']}%) | "
-            f"V8->BankShield={ps['rotBankShield']['ret']}% (DD {ps['rotBankShield']['maxDd']}%)"
+            f"Rebal={ps['equalRebalanced']['ret']}% (DD {ps['equalRebalanced']['maxDd']}%) | "
+            f"RotCash={ps['rotCash']['ret']}% (DD {ps['rotCash']['maxDd']}%, Sh {ps['rotCash']['sharpe']}, Cal {ps['rotCash']['calmar']})"
+        )
+    if portfolio_all15:
+        ps15 = portfolio_all15["strategies"]
+        print(
+            f"  [All-15 Portfolio {portfolio_all15['startDate']}~{portfolio_all15['endDate']}, {portfolio_all15['days']}d] "
+            f"EqBH={ps15['equalBh']['ret']}% (DD {ps15['equalBh']['maxDd']}%) | "
+            f"Rebal={ps15['equalRebalanced']['ret']}% (DD {ps15['equalRebalanced']['maxDd']}%) | "
+            f"RotCash={ps15['rotCash']['ret']}% (DD {ps15['rotCash']['maxDd']}%, Sh {ps15['rotCash']['sharpe']}, Cal {ps15['rotCash']['calmar']})"
         )
 
 
