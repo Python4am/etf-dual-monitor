@@ -624,9 +624,11 @@ def adx_series(bars, n=14):
 
 
 def macd_series(closes):
-    dif = [a - b for a, b in zip(ema_series(closes, 12), ema_series(closes, 26))]
+    e12 = ema_series(closes, 12)
+    e26 = ema_series(closes, 26)
+    dif = [a - b for a, b in zip(e12, e26)]
     dea = ema_series(dif, 9)
-    return dif, dea, [(d - e) * 2.0 for d, e in zip(dif, dea)]
+    return e12, e26, dif, dea, [(d - e) * 2.0 for d, e in zip(dif, dea)]
 
 
 def rsi_series(closes, n=14):
@@ -710,7 +712,7 @@ def compute_tech(bars):
         ema_series(closes, 30), ema_series(closes, 60), ema_series(closes, 120), ema_series(closes, 250)
     )
     adx, pdi, ndi = adx_series(bars, 14)
-    dif, dea, mh = macd_series(closes)
+    e12, e26, dif, dea, mh = macd_series(closes)
     bw, bw_pct = compute_bb_pct(closes, 20, 120)
 
     # ATR(14)
@@ -752,6 +754,7 @@ def compute_tech(bars):
     return {
         "ema5": e5, "ema10": e10, "ema20": e20, "ema30": e30,
         "ema60": e60, "ema120": e120, "ema250": e250,
+        "ema12": e12, "ema26": e26,
         "amt_ma5": sma_series(amts, 5), "amt_ma20": sma_series(amts, 20),
         "adx": adx, "pdi": pdi, "ndi": ndi,
         "dif": dif, "dea": dea, "macd_h": mh,
@@ -1815,15 +1818,39 @@ def main():
     dynamic_levels = {}
     examples_all = {}
     warning_audit = {}
-    for code in ["588710", "588080", "512100", "515880", "512800", "562500", "000001.SS"]:
+    live_ohlcv = {}
+    live_seeds = {}
+    for code in ["588710", "588080", "512100", "515880", "512800", "562500", "510300", "000001.SS"]:
         bars = klines.get(code, [])
         if len(bars) > 80:
             tech = compute_tech(bars)
-            res = run_backtest(bars, tech, code, ctx)
-            examples_all[code] = res.pop("examples", [])
-            warning_audit[code] = res.pop("warningAudit", {})
-            engines[code] = res
-            dynamic_levels[code] = compute_dynamic_levels(bars, tech, code)
+            win_start = max(0, len(bars) - 300)
+            live_ohlcv[code] = [
+                [
+                    b["date"], round(b["open"], 3), round(b["high"], 3),
+                    round(b["low"], 3), round(b["close"], 3),
+                    round(b["vol"], 2), round(b["amt"], 1)
+                ]
+                for b in bars[win_start:]
+            ]
+            if win_start > 0:
+                si = win_start - 1
+                live_seeds[code] = {
+                    "ema5": round(tech["ema5"][si], 6), "ema10": round(tech["ema10"][si], 6),
+                    "ema20": round(tech["ema20"][si], 6), "ema30": round(tech["ema30"][si], 6),
+                    "ema60": round(tech["ema60"][si], 6), "ema120": round(tech["ema120"][si], 6),
+                    "ema250": round(tech["ema250"][si], 6), "ema12": round(tech["ema12"][si], 6),
+                    "ema26": round(tech["ema26"][si], 6), "dea": round(tech["dea"][si], 6),
+                    "atr14": round(tech["atr14"][si], 6),
+                }
+            else:
+                live_seeds[code] = None
+            if code != "510300":
+                res = run_backtest(bars, tech, code, ctx)
+                examples_all[code] = res.pop("examples", [])
+                warning_audit[code] = res.pop("warningAudit", {})
+                engines[code] = res
+                dynamic_levels[code] = compute_dynamic_levels(bars, tech, code)
 
     # Assemble ETF Cards
     etf_cards = {}
@@ -1992,8 +2019,35 @@ def main():
     }
     conclusion_log = [clog_map[d] for d in sorted(clog_map.keys())[-60:]]
 
+    # Macro context snapshot for exact browser-side V7.3 parity
+    ref_bars = klines.get("588710") or klines.get("000001.SS") or []
+    ref_d = ref_bars[-1]["date"] if ref_bars else obs_date
+    ref_d5 = ref_bars[max(0, len(ref_bars) - 6)]["date"] if ref_bars else ref_d
+    ref_d10 = ref_bars[max(0, len(ref_bars) - 11)]["date"] if ref_bars else ref_d
+    ref_d20 = ref_bars[max(0, len(ref_bars) - 21)]["date"] if ref_bars else ref_d
+    vix_l_ctx = lookup_by_date(ctx["vix"], ref_d, vix_val)
+    sox_now_ctx = lookup_by_date(ctx["sox"], ref_d, 1000.0)
+    sox_p5_ctx = lookup_by_date(ctx["sox"], ref_d5, sox_now_ctx)
+    zq_now_ctx = 100.0 - lookup_by_date(ctx["zqf"], ref_d, 95.6)
+    zq_p20_ctx = 100.0 - lookup_by_date(ctx["zqf"], ref_d20, zq_now_ctx)
+    rz_now_ctx = lookup_by_date(ctx["rzrq"], ref_d)
+    rz_p20_ctx = lookup_by_date(ctx["rzrq"], ref_d20)
+    live_macro_ctx = {
+        "us10y": round(lookup_by_date(ctx["tnx"], ref_d, us10y_val), 4),
+        "us10yMa60": round(lookup_by_date(ctx["tnx_ma60"], ref_d, us10y_val), 4),
+        "vix": round(vix_l_ctx, 3),
+        "vix3m": round(lookup_by_date(ctx["vix3m"], ref_d, vix_l_ctx * 1.08), 3),
+        "vixPrev10": round(lookup_by_date(ctx["vix"], ref_d10, vix_l_ctx), 3),
+        "vixPrev5": round(lookup_by_date(ctx["vix"], ref_d5, vix_l_ctx), 3),
+        "zqChg20Bp": round((zq_now_ctx - zq_p20_ctx) * 100.0, 2),
+        "oil": round(lookup_by_date(ctx["oil"], ref_d, 75.0), 2),
+        "soxRet5": round((sox_now_ctx / sox_p5_ctx - 1.0) * 100.0, 2) if sox_p5_ctx else 0.0,
+        "rzChg20": round(((rz_now_ctx["rzyeTril"] / rz_p20_ctx["rzyeTril"]) - 1.0) * 100.0, 2) if (rz_now_ctx and rz_p20_ctx and rz_p20_ctx.get("rzyeTril")) else 0.0,
+        "ntBoost": round(nt_boost, 2),
+    }
+
     payload = {
-        "schemaVersion": "dual-monitor-v7.0",
+        "schemaVersion": "dual-monitor-v7.1",
         "updatedAt": now_bjt.strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "obsDate": obs_date,
         "sourceLabel": f"全自动实盘同步 ({now_bjt.strftime('%Y-%m-%d %H:%M')} BJT)",
@@ -2012,6 +2066,9 @@ def main():
         "dailyConclusions": daily_conclusions,
         "classicConclusions": classic_rules,
         "conclusionLog": list(reversed(conclusion_log)),
+        "liveOhlcv": live_ohlcv,
+        "liveSeeds": live_seeds,
+        "liveMacroCtx": live_macro_ctx,
     }
 
     DASHBOARD_PATH.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")

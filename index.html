@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ETF 趋势与风险前瞻监测系统 v7.0｜四板块协同 × 动态结论库 × 2000+双图回测</title>
+  <title>ETF 趋势与风险前瞻监测系统 v7.1｜盘中/盘后实时全量重算 × 动态结论库 × 2000+双图回测</title>
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="./assets/live_engine.js"></script>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; background: #f1f5f9; color: #0f172a; }
     .mono { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
@@ -27,9 +28,10 @@
         <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-rose-500 flex items-center justify-center font-black text-sm shadow">双核</div>
         <div>
           <div class="flex items-center gap-2 flex-wrap">
-            <h1 class="text-base sm:text-lg font-bold tracking-tight">ETF 趋势与风险前瞻监测系统 <span class="text-xs font-semibold text-indigo-300">v7.0</span></h1>
-            <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">Z-score归一化 + 四维顶底背离 + 动态结论库</span>
+            <h1 class="text-base sm:text-lg font-bold tracking-tight">ETF 趋势与风险前瞻监测系统 <span class="text-xs font-semibold text-indigo-300">v7.1</span></h1>
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">Z-score归一化 + 四维顶底背离 + 实时重算</span>
             <span id="hdrRegimeBadge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">加载中…</span>
+            <span id="hdrSessionBadge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-sky-300 border border-slate-700">--</span>
           </div>
           <p class="text-[11px] text-slate-400 mt-0.5">
             基准日：<span id="hdrObsDate" class="mono text-slate-200">--</span> ｜ 更新：<span id="hdrUpdatedAt" class="mono text-slate-200">--</span> ｜ 自动定时：08:30 / 14:52 / 16:15 / 19:30 BJT
@@ -803,50 +805,63 @@
 
     function fetchTencentLiveJsonp() {
       return new Promise((resolve) => {
-        if (!appData) return resolve(0);
+        if (!appData) return resolve({});
         const syms = [
-          'sh588710', 'sh588080', 'sh512100', 'sh515880', 'sh512800', 'sh562500', 'sh510300', 'sh000001',
+          'sh588710', 'sh588080', 'sh512100', 'sh515880', 'sh512800', 'sh562500', 'sh510300', 'sh000001', 'sz399001',
           ...(appData.stocks || []).map(s => `${s.prefix}${s.code}`)
         ];
         const script = document.createElement('script');
         let done = false;
-        const timer = setTimeout(() => { if (!done) { done = true; script.remove(); resolve(0); } }, 6000);
+        const timer = setTimeout(() => { if (!done) { done = true; script.remove(); resolve({}); } }, 6500);
         script.src = `https://qt.gtimg.cn/q=${syms.join(',')}&_=${Date.now()}`;
         script.charset = 'gbk';
         script.onload = () => {
           if (done) return;
           done = true; clearTimeout(timer);
-          let count = 0;
+          const quotesMap = {};
           syms.forEach(sym => {
             const raw = window['v_' + sym];
             if (!raw) return;
             const p = raw.split('~');
             const px = parseFloat(p[3]), pct = parseFloat(p[32]), amtWan = parseFloat(p[37]);
             if (!(px > 0)) return;
-            const code = sym === 'sh000001' ? '000001.SS' : sym.slice(2);
-            if (appData.etfs && appData.etfs[code]) {
-              appData.etfs[code].price = +(px.toFixed(code === '000001.SS' ? 2 : 3));
-              appData.etfs[code].pct = +pct.toFixed(2);
-              if (amtWan > 0) appData.etfs[code].turnoverYi = +(amtWan / 10000).toFixed(2);
-              count++;
-            }
-            const st = (appData.stocks || []).find(x => x.code === sym.slice(2));
-            if (st) {
-              st.price = +px.toFixed(2);
-              st.pct = +pct.toFixed(2);
-              if (st.high52) st.dd52 = +(((px / st.high52) - 1) * 100).toFixed(1);
-              if (st.ema20 > 0) {
-                st.bias20 = +(((px / st.ema20) - 1) * 100).toFixed(2);
-                st.aboveEma20 = px >= st.ema20;
-              }
-              count++;
-            }
+            const parsedT = window.EtfLiveEngine?.parseTencentTime ? window.EtfLiveEngine.parseTencentTime(p[30]) : null;
+            quotesMap[sym] = {
+              date: parsedT ? parsedT.date : null,
+              rawTime: String(p[30] || '').trim(),
+              price: px,
+              prevClose: parseFloat(p[4]) || px,
+              open: parseFloat(p[5]) || px,
+              high: parseFloat(p[33]) || px,
+              low: parseFloat(p[34]) || px,
+              vol: parseFloat(p[6]) || 0,
+              pct: isFinite(pct) ? pct : 0,
+              turnoverYi: amtWan > 0 ? amtWan / 10000.0 : 0,
+            };
           });
-          recomputeLiveConstituentSummary();
           script.remove();
-          resolve(count);
+          resolve(quotesMap);
         };
-        script.onerror = () => { if (!done) { done = true; clearTimeout(timer); script.remove(); resolve(0); } };
+        script.onerror = () => { if (!done) { done = true; clearTimeout(timer); script.remove(); resolve({}); } };
+        document.body.appendChild(script);
+      });
+    }
+
+    function fetchSinaIndustryJsonp() {
+      return new Promise((resolve) => {
+        const script = document.createElement('script');
+        let done = false;
+        const timer = setTimeout(() => { if (!done) { done = true; script.remove(); resolve(null); } }, 6500);
+        script.src = `https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php?_=${Date.now()}`;
+        script.charset = 'gbk';
+        script.onload = () => {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          const obj = window.S_Finance_bankuai_sinaindustry || null;
+          script.remove();
+          resolve(obj);
+        };
+        script.onerror = () => { if (!done) { done = true; clearTimeout(timer); script.remove(); resolve(null); } };
         document.body.appendChild(script);
       });
     }
@@ -953,6 +968,8 @@
       const hdrReg = document.getElementById('hdrRegimeBadge');
       hdrReg.textContent = `${selectedEtf} · ${st.tag}`;
       hdrReg.className = `px-2 py-0.5 rounded-full text-[11px] font-bold ${st.cls}`;
+      const hdrSess = document.getElementById('hdrSessionBadge');
+      if (hdrSess) hdrSess.textContent = appData.sessionTag || '收盘/静态基准';
 
       const triggered = MANUAL_REDLINES.filter(r => (r.auto && r.auto(appData)) || localPrefs.manualRedlines[r.id]);
       const banner = document.getElementById('redlineBanner');
@@ -1859,14 +1876,45 @@
     window.toggleSop = function(id) { localPrefs.sop[id] = !localPrefs.sop[id]; savePrefs(); renderSopHealthSection(); };
     window.toggleManualRedline = function(id) { localPrefs.manualRedlines[id] = !localPrefs.manualRedlines[id]; savePrefs(); renderAll(); };
 
+    function isAshareTradingHour() {
+      const now = new Date();
+      const bjt = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60000);
+      const day = bjt.getDay();
+      if (day === 0 || day === 6) return false;
+      const m = bjt.getHours() * 60 + bjt.getMinutes();
+      return m >= 9 * 60 + 25 && m <= 15 * 60 + 5;
+    }
+
+    function scheduleAutoRefresh() {
+      if (autoTimer) { clearTimeout(autoTimer); autoTimer = null; }
+      if (!autoRefresh) return;
+      const ms = isAshareTradingHour() ? 3 * 60 * 1000 : 15 * 60 * 1000;
+      autoTimer = setTimeout(async () => {
+        await fullRefresh(false);
+        scheduleAutoRefresh();
+      }, ms);
+    }
+
     async function fullRefresh(withToast = true) {
       const spin = document.getElementById('refreshSpinner');
       spin.classList.add('animate-spin');
       try {
         await fetchDashboardData();
-        const liveCnt = await fetchTencentLiveJsonp();
+        const [quotesMap, sinaObj] = await Promise.all([fetchTencentLiveJsonp(), fetchSinaIndustryJsonp()]);
+        let liveCnt = 0;
+        if (window.EtfLiveEngine && Object.keys(quotesMap || {}).length > 0) {
+          const res = window.EtfLiveEngine.applyLiveQuotesAndBoards(appData, quotesMap, sinaObj);
+          liveCnt = res.updatedCount;
+        }
+        const simIn = document.getElementById('simPriceInput');
+        if (simIn) simIn.dataset.forCode = '';
         renderAll();
-        if (withToast) showToast(`同步完成（实盘刷新 ${liveCnt} 只标的与成分股）`, 'ok');
+        if (withToast) {
+          showToast(
+            `实盘全量重算完成 (${appData.obsDate})：更新 ${liveCnt} 路行情 ｜ 全A ${appData.macro?.ashareTurnoverTril ?? '--'}万亿 ｜ 49行业扩散 ${appData.boardRanking?.breadthPct ?? '--'}%`,
+            'ok'
+          );
+        }
       } catch (e) {
         if (withToast) showToast(`读取数据失败：${e.message}`, 'warn');
       } finally {
@@ -1889,8 +1937,7 @@
         const txt = document.getElementById('autoStatusText');
         txt.textContent = autoRefresh ? '开' : '关';
         txt.className = autoRefresh ? 'text-emerald-400' : 'text-slate-400';
-        if (autoTimer) clearInterval(autoTimer);
-        if (autoRefresh) autoTimer = setInterval(() => fullRefresh(false), 15 * 60 * 1000);
+        scheduleAutoRefresh();
       });
       document.getElementById('btnExportJson').addEventListener('click', () => {
         if (!appData) return;
@@ -1950,7 +1997,7 @@
       document.getElementById('selectPortMode').value = localPrefs.portMode;
       bindEvents();
       await fullRefresh(false);
-      autoTimer = setInterval(() => fullRefresh(false), 15 * 60 * 1000);
+      scheduleAutoRefresh();
     })();
   </script>
 </body>
