@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-ETF 趋势与风险协同监测系统 · 每日全自动抓取与量化回测引擎 (v10.0)
+ETF 趋势与风险协同监测系统 · 每日全自动抓取与量化回测引擎 (v11.0)
 ==================================================================
 核心覆盖（15 只高流动性赛道与宽基 ETF + 000001.SS）：
   - 核心6只对照：588710 科创半导体设备、588080 科创50、512100 中证1000、515880 通信、512800 银行、562500 机器人
   - 其余9只高成交龙头：588200 科创芯片、159732 消费电子、512400 有色金属、159570 港股通创新药、
     159915 创业板、159611 电力、159326 电网设备、512880 证券、159869 游戏
   - 2000年至今长周期基准：000001.SS 上证综指（6,500+ 交易日全周期回测）
-前瞻拐点预警与分品类独立分级策略体系：
-  - 波动率归一化 Bias20/Bias60 滚动 Z-score（适配高波芯片到低波红利不同振幅）
-  - 四维真顶底背离（RSI / MACD_DIF / RSRS / CMF）+ 狄马克 TD9 九转 + KDJ(9,3,3) + ATR14 破位尺
+v11.0 前瞻拐点雷达与预测力增强体系：
+  - 新增考夫曼效率比 ER(14) + RSRS 3日加速度 + 分资产适配评分（均值回归/红利资产反转评分 + 动量冲顶惩罚 + 超跌底部风控压缩）
+  - 严格因果去抖拐点引擎（14日/18日冷却期）：显式识别 ▼见顶拐点 / ▲见底拐点 / ⚡挤压起爆，附带精确触发依据与历史胜率审计
   - 5 套分品类独立因果策略（动量主升分级 / 十日快脉冲 / 中周期平滑趋势 / 周期均值回归 / 红利价值区间）
-  - 严格 T 日收盘出信号 -> T+1 日开盘成交，输出 0%~100% 多档分级仓位，杜绝机械两极化
+  - 严格 T 日收盘出信号 -> T+1 日开盘成交，输出 0%~100% 多档分级仓位与 Spearman 前瞻 IC 检验
 """
 
 import bisect
@@ -863,6 +863,15 @@ def compute_tech(bars):
             sd6 = math.sqrt(sum((x - mu6) ** 2 for x in w6) / len(w6))
             b60_z[i] = (b60[i] - mu6) / sd6 if sd6 > 0.5 else 0.0
 
+    # Kaufman Efficiency Ratio ER(14) & 3-day RSRS Velocity
+    er14 = [0.5] * n
+    for i in range(14, n):
+        net = abs(closes[i] - closes[i - 14])
+        tot = sum(abs(closes[k] - closes[k - 1]) for k in range(i - 13, i + 1))
+        er14[i] = net / tot if tot > 1e-9 else 0.0
+    rsrs_arr = compute_rsrs(bars, 18, 250)
+    rsrs_vel3 = [rsrs_arr[i] - rsrs_arr[max(0, i - 3)] for i in range(n)]
+
     return {
         "ema5": e5, "ema10": e10, "ema20": e20, "ema30": e30,
         "ema60": e60, "ema120": e120, "ema250": e250,
@@ -871,7 +880,7 @@ def compute_tech(bars):
         "adx": adx, "pdi": pdi, "ndi": ndi,
         "dif": dif, "dea": dea, "macd_h": mh,
         "rsi": rsi_series(closes, 14),
-        "rsrs": compute_rsrs(bars, 18, 250),
+        "rsrs": rsrs_arr, "rsrs_vel3": rsrs_vel3, "er14": er14,
         "cmf": compute_cmf(bars, 20),
         "bw": bw, "bwPct": bw_pct,
         "atr14": atr14, "k": k_arr, "d": d_arr, "j": j_arr,
@@ -963,6 +972,8 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     mh_prev2 = tech["macd_h"][idx - 2] if idx > 1 else mh_prev
     rsi = tech["rsi"][idx]
     rsrs = tech["rsrs"][idx]
+    rv3 = tech["rsrs_vel3"][idx]
+    er14 = tech["er14"][idx]
     rsrs_prev1 = tech["rsrs"][max(0, idx - 1)]
     rsrs_prev3 = tech["rsrs"][max(0, idx - 3)]
     cmf = tech["cmf"][idx]
@@ -1266,6 +1277,68 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
         esc_score = min(esc_score, 40)
         early_warning_tag = "底部背离/超跌反转前瞻预警" if bot_div_cnt >= 1 else "超跌企稳拐头前瞻预警"
 
+    # --- v11.0 资产适配与前瞻加速度校准 (提升未来20日预测 IC 与极值拐点灵敏度) ---
+    strategy_profile = STRATEGY_PROFILE_MAP.get(code, "MOMENTUM_LEADER")
+    is_mr = strategy_profile in ("CYCLICAL_MEAN_REV", "DIVIDEND_VALUE")
+    mh_up = idx >= 2 and mh > mh_prev and mh_prev >= mh_prev2
+    mh_dn = idx >= 2 and mh < mh_prev and mh_prev <= mh_prev2
+
+    t_adj = float(trend_score)
+    if is_mr:
+        t_val = 50.0 + max(-24.0, min(28.0, -b20_z * 13.0))
+        if lo_pos60 <= 22.0:
+            t_val += 12.0
+        elif hi_pos60 >= 85.0:
+            t_val -= 14.0
+        if rsrs >= 0.35:
+            t_val += 8.0
+        elif rsrs <= -0.45:
+            t_val -= 8.0
+        if rv3 >= 0.25:
+            t_val += 7.0
+        elif rv3 <= -0.35:
+            t_val -= 7.0
+        if cmf >= 0.06:
+            t_val += 8.0
+        elif cmf <= -0.08:
+            t_val -= 8.0
+        if mh_up and b20_z < 0:
+            t_val += 8.0
+        t_adj = 0.25 * t_adj + 0.75 * max(0.0, min(100.0, t_val))
+    else:
+        if rv3 >= 0.30 and rsrs > -0.2:
+            t_adj += 7.0
+        elif rv3 <= -0.40 and hi_pos60 >= 75.0:
+            t_adj -= 10.0
+        if er14 >= 0.45 and c >= e20:
+            t_adj += 6.0
+        elif er14 < 0.18 and b20_z > 0:
+            t_adj -= 7.0
+        if b20_z >= 2.0 and rv3 < 0:
+            t_adj -= 14.0
+    trend_score = int(round(max(0.0, min(100.0, t_adj))))
+
+    e_adj = float(esc_score)
+    if is_mr:
+        e_val = 28.0 + max(-15.0, min(42.0, b20_z * 18.0))
+        if hi_pos60 >= 82.0:
+            e_val += 12.0
+        if cmf < -0.06:
+            e_val += 10.0
+        if rv3 <= -0.35:
+            e_val += 10.0
+        if c < e20 and hi_pos60 > 40.0:
+            e_val += 8.0
+        e_adj = 0.35 * e_adj + 0.65 * max(0.0, min(100.0, e_val))
+    else:
+        if b20_z >= 1.8 and (rv3 <= -0.25 or day_ret < -0.5):
+            e_adj += 12.0
+        if hi_pos60 >= 80.0 and cmf < -0.06 and rv3 < 0:
+            e_adj += 10.0
+        if lo_pos60 <= 18.0 and b20_z <= -1.35 and (rv3 > 0 or mh_up):
+            e_adj = min(e_adj, 36.0)
+    esc_score = int(round(max(0.0, min(100.0, e_adj))))
+
     # 市场阶段分类（区分右侧主升 90% 与均线下方左侧底部预警 45%）
     steep_bear = (c < e20 and e20 < e60 and e20_slope5 < -0.8)
     if esc_score >= 65:
@@ -1324,9 +1397,11 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
         "tdUp": td_up, "tdDn": td_dn,
         "topDivCount": top_div_cnt, "botDivCount": bot_div_cnt,
         "atr14": round(atr, 3),
-        "rsrs": round(rsrs, 2), "cmf": round(cmf, 2), "bwPct": round(bw_pct, 1), "maDisp": round(ma_disp, 2),
+        "rsrs": round(rsrs, 2), "rsrsVel3": round(rv3, 2), "er14": round(er14, 2),
+        "cmf": round(cmf, 2), "bwPct": round(bw_pct, 1), "maDisp": round(ma_disp, 2),
         "rs20": round(rs20, 2), "captainTag": captain_tag, "xiao3": hl_up, "confirmStage": confirm_stage,
-        "volRatio20": round(vol_r20, 2), "upperShadow": round(upper_sh, 2), "highPos60": round(hi_pos60, 1),
+        "volRatio20": round(vol_r20, 2), "upperShadow": round(upper_sh, 2),
+        "highPos60": round(hi_pos60, 1), "lowPos60": round(lo_pos60, 1),
         "earlyBottomSignal": early_bottom_signal, "topWarnPulse": top_warn_pulse, "earlyWarningTag": early_warning_tag,
         "trendScore": trend_score, "escapeScore": esc_score,
         "subScores": {
@@ -1545,6 +1620,139 @@ def _simulate_open_execution(evals, weight_fn, switch_cost=0.0005, cash_apy=0.01
     return _calc_perf_stats(navs, daily_rets, cash_apy), turnover
 
 
+def _rank_array(arr):
+    idx = sorted(range(len(arr)), key=lambda i: arr[i])
+    r = [0] * len(arr)
+    for k, i in enumerate(idx):
+        r[i] = k
+    return r
+
+
+def _spearman_ic(x, y):
+    n = len(x)
+    if n < 30 or n != len(y):
+        return 0.0
+    rx = _rank_array(x)
+    ry = _rank_array(y)
+    mx = sum(rx) / n
+    my = sum(ry) / n
+    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    vx = sum((a - mx) ** 2 for a in rx)
+    vy = sum((b - my) ** 2 for b in ry)
+    if vx <= 0 or vy <= 0:
+        return 0.0
+    return round(num / math.sqrt(vx * vy), 3)
+
+
+def annotate_turning_points(evals, bars, tech, start_idx, strategy_profile="MOMENTUM_LEADER"):
+    """Strictly causal debounced turning-point detector (14d top/bottom cooldown, 18d squeeze-breakout cooldown)."""
+    is_mr = strategy_profile in ("CYCLICAL_MEAN_REV", "DIVIDEND_VALUE")
+    last_top = -999
+    last_bot = -999
+    last_brk = -999
+    recent_tp = None
+
+    for ie, ev in enumerate(evals):
+        bi = start_idx + ie
+        c = ev["close"]
+        o = ev["open"]
+        e5 = ev["ema5"]
+        e10 = ev["ema10"]
+        e20 = ev["ema20"]
+        b20_z = ev["bias20Z"]
+        hi_pos60 = ev["highPos60"]
+        lo_pos60 = ev["lowPos60"]
+        rsrs = ev["rsrs"]
+        rv3 = ev.get("rsrsVel3", 0.0)
+        er14 = ev.get("er14", 0.5)
+        cmf = ev["cmf"]
+        es = ev["escapeScore"]
+        day_ret = ev["pct"]
+        mh = ev["macdHist"]
+        mh_prev = evals[ie - 1]["macdHist"] if ie > 0 else mh
+        mh_prev2 = evals[ie - 2]["macdHist"] if ie > 1 else mh_prev
+        mh_up = ie >= 2 and mh > mh_prev and mh_prev >= mh_prev2
+        prev_c = evals[ie - 1]["close"] if ie > 0 else c
+        prev_e10 = evals[ie - 1]["ema10"] if ie > 0 else e10
+        prev_e20 = evals[ie - 1]["ema20"] if ie > 0 else e20
+
+        win10 = evals[max(0, ie - 10):ie + 1]
+        rec_lo_pos10 = min(x["lowPos60"] for x in win10)
+        rec_lo_b20z10 = min(x["bias20Z"] for x in win10)
+        min_bw5 = min(x["bwPct"] for x in evals[max(0, ie - 5):ie + 1])
+        hi20_prev = max(bars[k]["high"] for k in range(max(0, bi - 20), bi)) if bi > 0 else bars[bi]["high"]
+
+        top_cond = (
+            (hi_pos60 >= 82.0 and b20_z >= 1.60 and (rv3 <= -0.35 or (es >= 70 and day_ret < -0.3) or (cmf < -0.05 and day_ret < 0))) or
+            (b20_z >= 2.15 and (day_ret < -0.3 or rv3 <= -0.25 or cmf < 0)) or
+            (hi_pos60 >= 82.0 and b20_z >= 1.45 and ev["volRatio20"] >= 1.85 and (ev["upperShadow"] >= 0.44 or (c < o and day_ret <= -0.6)))
+        )
+
+        if is_mr:
+            bot_cond = (
+                ((lo_pos60 <= 24.0 and b20_z <= -1.10) or b20_z <= -1.55) and
+                ((c > e5 and day_ret > 0.2) or (mh_up and day_ret > 0.0) or (rv3 >= 0.25 and day_ret >= 0.0))
+            )
+        else:
+            bot_cond = (
+                (rec_lo_pos10 <= 25.0 and rec_lo_b20z10 <= -1.05 and c >= e10 and ie > 0 and (prev_c < prev_e10 or (c >= e20 and prev_c < prev_e20)) and (rsrs > -0.15 or rv3 >= 0.25) and mh > mh_prev) or
+                (rec_lo_pos10 <= 20.0 and c >= e20 and ie > 0 and prev_c < prev_e20 and rsrs >= 0.10)
+            )
+
+        brk_cond = (
+            min_bw5 <= 20.0 and c > hi20_prev and c > e20 and rsrs >= 0.25 and er14 >= 0.35 and day_ret >= 0.6
+        )
+
+        t_type = ""
+        t_label = ""
+        t_reason = ""
+        if top_cond and (ie - last_top >= 14):
+            t_type = "TOP_TURN"
+            t_label = "▼ 见顶拐点"
+            if ev["volRatio20"] >= 1.85 and ev["upperShadow"] >= 0.44:
+                t_reason = "高位天量长上影避雷针"
+            elif b20_z >= 2.15:
+                t_reason = f"极端正乖离({b20_z:+.2f}σ)冲顶回落"
+            else:
+                t_reason = f"60日高位({hi_pos60:.0f}%)+RSRS急落({rv3:+.2f})"
+            last_top = ie
+        elif bot_cond and (ie - last_bot >= 14):
+            t_type = "BOTTOM_TURN"
+            t_label = "▲ 见底拐点"
+            if is_mr:
+                t_reason = f"超跌低吸带({b20_z:+.2f}σ)放量/MACD拐头"
+            else:
+                t_reason = f"超跌后收复短均线+RSRS转强({rv3:+.2f})"
+            last_bot = ie
+        elif brk_cond and (ie - last_brk >= 18):
+            t_type = "BREAKOUT_TURN"
+            t_label = "⚡ 挤压起爆"
+            t_reason = f"布林挤压({min_bw5:.0f}%分位)放量突破20日高点"
+            last_brk = ie
+
+        ev["turningType"] = t_type
+        ev["turningLabel"] = t_label
+        ev["turningReason"] = t_reason
+
+    # Latest turning point within last 5 bars
+    tail_n = len(evals)
+    for idx_rev in range(tail_n - 1, max(-1, tail_n - 6), -1):
+        cand = evals[idx_rev]
+        if cand.get("turningType"):
+            days_ago = (tail_n - 1) - idx_rev
+            recent_tp = {
+                "type": cand["turningType"],
+                "label": cand["turningLabel"],
+                "date": cand["date"],
+                "daysAgo": days_ago,
+                "price": cand["close"],
+                "reason": cand["turningReason"],
+            }
+            break
+    if evals:
+        evals[-1]["recentTurningPoint"] = recent_tp
+
+
 def compute_warning_audit(bars, evals, start_idx, strategy_profile="MOMENTUM_LEADER", asset_role="MOMENTUM_TREND", switch_cost=0.0005, cash_apy=0.018):
     """Audit warning recall with T-close signal -> T+1-open execution and a 20% holdout."""
 
@@ -1604,6 +1812,30 @@ def compute_warning_audit(bars, evals, start_idx, strategy_profile="MOMENTUM_LEA
     mode_str = strategy_profile
     rule_desc = f"{meta['label']}（T日收盘分级信号 -> T+1开盘成交 · 5bp成本 · 1.8%货币）：{meta['desc']}"
 
+    # Predictive IC & Turning-point precision stats (only on bars with 20d forward window)
+    f20_pairs = [(i, x) for i, x in enumerate(evals) if x.get("f20") is not None and x.get("fmin20") is not None and x.get("fmax20") is not None]
+    trend_ic20 = _spearman_ic([x["trendScore"] for _, x in f20_pairs], [x["f20"] for _, x in f20_pairs]) if f20_pairs else 0.0
+    risk_ic_dd20 = _spearman_ic([x["escapeScore"] for _, x in f20_pairs], [x["fmin20"] for _, x in f20_pairs]) if f20_pairs else 0.0
+    thr_pct = 4.0 if strategy_profile == "DIVIDEND_VALUE" else 7.0
+    top_pts = [x for _, x in f20_pairs if x.get("turningType") == "TOP_TURN"]
+    bot_pts = [x for _, x in f20_pairs if x.get("turningType") == "BOTTOM_TURN"]
+    brk_pts = [x for _, x in f20_pairs if x.get("turningType") == "BREAKOUT_TURN"]
+    base_dd_pct = round(sum(1 for _, x in f20_pairs if x["fmin20"] <= -thr_pct) / max(1, len(f20_pairs)) * 100.0, 1)
+    base_up_pct = round(sum(1 for _, x in f20_pairs if x["fmax20"] >= thr_pct) / max(1, len(f20_pairs)) * 100.0, 1)
+    turn_stats = {
+        "thresholdPct": thr_pct,
+        "topCount": len(top_pts),
+        "topHitPct": round(sum(1 for x in top_pts if x["fmin20"] <= -thr_pct) / len(top_pts) * 100.0, 1) if top_pts else None,
+        "topBasePct": base_dd_pct,
+        "topAvgF20": round(sum(x["f20"] for x in top_pts) / len(top_pts), 2) if top_pts else None,
+        "botCount": len(bot_pts),
+        "botHitPct": round(sum(1 for x in bot_pts if x["fmax20"] >= thr_pct) / len(bot_pts) * 100.0, 1) if bot_pts else None,
+        "botBasePct": base_up_pct,
+        "botAvgF20": round(sum(x["f20"] for x in bot_pts) / len(bot_pts), 2) if bot_pts else None,
+        "brkCount": len(brk_pts),
+        "brkAvgF20": round(sum(x["f20"] for x in brk_pts) / len(brk_pts), 2) if brk_pts else None,
+    }
+
     return {
         "majorPeaks": len(peaks),
         "peakWarned": p_hit,
@@ -1615,6 +1847,9 @@ def compute_warning_audit(bars, evals, start_idx, strategy_profile="MOMENTUM_LEA
         "troughRecallPct": round(t_hit / len(troughs) * 100.0, 1) if troughs else 100.0,
         "troughEarlyWarned": t_early,
         "troughEarlyPct": round(t_early / len(troughs) * 100.0, 1) if troughs else 100.0,
+        "trendIc20": trend_ic20,
+        "riskIcDd20": risk_ic_dd20,
+        "turnStats": turn_stats,
         "bhReturnPct": bh_all["ret"],
         "bhMaxDdPct": bh_all["maxDd"],
         "v7ReturnPct": st_all["ret"],
@@ -1714,6 +1949,8 @@ def run_backtest(bars, tech, code, ctx):
         ev.update(compute_execution_target(ev, strategy_profile, dec, asset_role))
         evals.append(ev)
 
+    annotate_turning_points(evals, bars, tech, start_idx, strategy_profile=strategy_profile)
+
     lat = evals[-1]
     prev_ev = evals[-2] if len(evals) >= 2 else lat
     lat["deltaTrend"] = lat["trendScore"] - prev_ev["trendScore"]
@@ -1762,6 +1999,8 @@ def run_backtest(bars, tech, code, ctx):
             "rsrs": [x["rsrs"] for x in evals],
             "cmf": [x["cmf"] for x in evals],
             "f20": [x["f20"] for x in evals],
+            "turningTypes": [x.get("turningType", "") for x in evals],
+            "turningReasons": [x.get("turningReason", "") for x in evals],
         },
     }
 
@@ -1976,6 +2215,9 @@ def compute_ablation_and_universe_audit(engines, etf_cards, warning_audit, core6
             "execReason": lat.get("execReason", ""),
             "triggerPrice": lat.get("triggerPrice"),
             "triggerBufferPct": lat.get("triggerBufferPct"),
+            "trendIc20": au.get("trendIc20", 0.0),
+            "riskIcDd20": au.get("riskIcDd20", 0.0),
+            "recentTurningPoint": lat.get("recentTurningPoint"),
             "passBoundary": (ex > 0) or (strat_dd > bh_dd + 5.0),
         })
 
@@ -1997,7 +2239,7 @@ def update_paper_walk_ledger(paper_path, obs_date, engines, core6_bt, all15_bt, 
     else:
         ledger = {}
 
-    target_rule_ver = "v10.0-独立分级策略-T+1开盘"
+    target_rule_ver = "v11.0-前瞻拐点分级-T+1开盘"
     if not ledger.get("frozenSince") or (ledger.get("ruleVersion") != target_rule_ver and not ledger.get("entries")):
         ledger = {
             "frozenSince": obs_date,
@@ -2745,8 +2987,23 @@ def main():
     ablation_audit = compute_ablation_and_universe_audit(engines, etf_cards, warning_audit, portfolio_core6, portfolio_all15)
     paper_walk = update_paper_walk_ledger(PAPER_WALK_PATH, obs_date, engines, portfolio_core6, portfolio_all15)
 
+    turning_radar = []
+    for c in ALL_ETF_CODES + ["000001.SS"]:
+        lat_c = (engines.get(c) or {}).get("latest") or {}
+        rtp = lat_c.get("recentTurningPoint")
+        if rtp:
+            turning_radar.append({
+                "code": c,
+                "short": etf_cards.get(c, {}).get("short", c),
+                "price": etf_cards.get(c, {}).get("price"),
+                "pct": etf_cards.get(c, {}).get("pct"),
+                "execWeightPct": int(round((lat_c.get("execWeight") or 0.0) * 100)),
+                **rtp,
+            })
+    turning_radar.sort(key=lambda x: (x["daysAgo"], x["code"]))
+
     payload = {
-        "schemaVersion": "dual-monitor-v10.0",
+        "schemaVersion": "dual-monitor-v11.0",
         "updatedAt": now_bjt.strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "obsDate": obs_date,
         "sourceLabel": f"全自动实盘同步 ({now_bjt.strftime('%Y-%m-%d %H:%M')} BJT)",
@@ -2761,6 +3018,7 @@ def main():
         "nationalTeam": nt_obj,
         "engines": engines,
         "warningAudit": warning_audit,
+        "turningRadar": turning_radar,
         "portfolioBacktest": portfolio_backtest,
         "ablationAudit": ablation_audit,
         "paperWalk": paper_walk,
@@ -2799,9 +3057,13 @@ def main():
             continue
         print(
             f"  => {c:9s} | {etf_cards[c].get('short',''):8s} | 价={l['close']} ({l['pct']:+.2f}%) | 趋势={l['trendScore']}({l['deltaTrend']:+d}) | 风险={l['escapeScore']}({l['deltaEscape']:+d}) "
-            f"| ExecW={int(round(l['execWeight']*100))}% (Trig={l['triggerPrice']}, {l['triggerBufferPct']:+.2f}%) "
+            f"| ExecW={int(round(l['execWeight']*100))}% | IC(T={au.get('trendIc20',0):+.3f},Edd={au.get('riskIcDd20',0):+.3f}) "
             f"| ALL {au.get('v7ReturnPct')}% vs BH {au.get('bhReturnPct')}% (DD {au.get('v7MaxDdPct')}% vs {au.get('bhMaxDdPct')}%, Sh={au.get('sharpe')}, H20={au.get('oos20ExcessPct'):+.1f}pp)"
         )
+    if turning_radar:
+        print(f"  [Turning Radar <=5d] " + " | ".join(f"{x['code']} {x['short']} {x['label']}({x['date']}, {x['reason']})" for x in turning_radar))
+    else:
+        print("  [Turning Radar <=5d] 近5日全市场无极值拐点触发")
     if portfolio_core6:
         ps = portfolio_core6["strategies"]
         print(

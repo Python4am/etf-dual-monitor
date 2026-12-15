@@ -320,13 +320,24 @@
       }
     }
 
+    // Kaufman Efficiency Ratio ER(14) & 3-day RSRS Velocity
+    const er14 = new Array(n).fill(0.5);
+    for (let i = 14; i < n; i++) {
+      const net = Math.abs(closes[i] - closes[i - 14]);
+      let tot = 0;
+      for (let k = i - 13; k <= i; k++) tot += Math.abs(closes[k] - closes[k - 1]);
+      er14[i] = tot > 1e-9 ? net / tot : 0.0;
+    }
+    const rsrsArr = computeRsrs(bars, 18, 250);
+    const rsrsVel3 = rsrsArr.map((v, i) => v - rsrsArr[Math.max(0, i - 3)]);
+
     return {
       ema5: e5, ema10: e10, ema20: e20, ema30: e30, ema60: e60, ema120: e120, ema250: e250,
       amt_ma5: smaSeries(amts, 5), amt_ma20: smaSeries(amts, 20),
       adx: adxObj.adx, pdi: adxObj.pdi, ndi: adxObj.ndi,
       dif, dea, macd_h: mh,
       rsi: rsiSeries(closes, 14),
-      rsrs: computeRsrs(bars, 18, 250),
+      rsrs: rsrsArr, rsrs_vel3: rsrsVel3, er14,
       cmf: computeCmf(bars, 20),
       bw: bbObj.bw, bwPct: bbObj.pct,
       atr14, k: kArr, d: dArr, j: jArr,
@@ -410,6 +421,8 @@
     const mhPrev2 = idx > 1 ? tech.macd_h[idx - 2] : mhPrev;
     const rsi = tech.rsi[idx];
     const rsrs = tech.rsrs[idx];
+    const rv3 = tech.rsrs_vel3 ? tech.rsrs_vel3[idx] : (rsrs - tech.rsrs[Math.max(0, idx - 3)]);
+    const er14 = tech.er14 ? tech.er14[idx] : 0.5;
     const rsrsPrev1 = tech.rsrs[Math.max(0, idx - 1)];
     const rsrsPrev3 = tech.rsrs[Math.max(0, idx - 3)];
     const cmf = tech.cmf[idx];
@@ -743,6 +756,48 @@
       earlyWarningTag = botDivCnt >= 1 ? '底部背离/超跌反转前瞻预警' : '超跌企稳拐头前瞻预警';
     }
 
+    // --- v11.0 Asset-Aware & Inflection Calibration ---
+    const spProf = STRATEGY_PROFILE_MAP[code] || 'MOMENTUM_LEADER';
+    const isMr = (spProf === 'CYCLICAL_MEAN_REV' || spProf === 'DIVIDEND_VALUE');
+    const mhUp = (idx >= 2 && mh > mhPrev && mhPrev >= mhPrev2);
+
+    let tAdj = trendScore;
+    if (isMr) {
+      let tVal = 50.0 + Math.max(-24.0, Math.min(28.0, -b20Z * 13.0));
+      if (loPos60 <= 22.0) tVal += 12.0;
+      else if (hiPos60 >= 85.0) tVal -= 14.0;
+      if (rsrs >= 0.35) tVal += 8.0;
+      else if (rsrs <= -0.45) tVal -= 8.0;
+      if (rv3 >= 0.25) tVal += 7.0;
+      else if (rv3 <= -0.35) tVal -= 7.0;
+      if (cmf >= 0.06) tVal += 8.0;
+      else if (cmf <= -0.08) tVal -= 8.0;
+      if (mhUp && b20Z < 0) tVal += 8.0;
+      tAdj = 0.25 * tAdj + 0.75 * Math.max(0.0, Math.min(100.0, tVal));
+    } else {
+      if (rv3 >= 0.30 && rsrs > -0.2) tAdj += 7.0;
+      else if (rv3 <= -0.40 && hiPos60 >= 75.0) tAdj -= 10.0;
+      if (er14 >= 0.45 && c >= e20) tAdj += 6.0;
+      else if (er14 < 0.18 && b20Z > 0) tAdj -= 7.0;
+      if (b20Z >= 2.0 && rv3 < 0) tAdj -= 14.0;
+    }
+    trendScore = Math.round(Math.max(0.0, Math.min(100.0, tAdj)));
+
+    let eAdj = escScore;
+    if (isMr) {
+      let eVal = 28.0 + Math.max(-15.0, Math.min(42.0, b20Z * 18.0));
+      if (hiPos60 >= 82.0) eVal += 12.0;
+      if (cmf < -0.06) eVal += 10.0;
+      if (rv3 <= -0.35) eVal += 10.0;
+      if (c < e20 && hiPos60 > 40.0) eVal += 8.0;
+      eAdj = 0.35 * eAdj + 0.65 * Math.max(0.0, Math.min(100.0, eVal));
+    } else {
+      if (b20Z >= 1.8 && (rv3 <= -0.25 || dayRet < -0.5)) eAdj += 12.0;
+      if (hiPos60 >= 80.0 && cmf < -0.06 && rv3 < 0) eAdj += 10.0;
+      if (loPos60 <= 18.0 && b20Z <= -1.35 && (rv3 > 0 || mhUp)) eAdj = Math.min(eAdj, 36.0);
+    }
+    escScore = Math.round(Math.max(0.0, Math.min(100.0, eAdj)));
+
     const steepBear = (c < e20 && e20 < e60 && e20Slope5 < -0.8);
     let regimeKey = 'CONSOLIDATION', regimeLabel = '筑底/蓄势过渡';
     if (escScore >= 65) {
@@ -797,9 +852,10 @@
       tdUp, tdDn,
       topDivCount: topDivCnt, botDivCount: botDivCnt,
       atr14: roundN(atr, 3),
-      rsrs: roundN(rsrs, 2), cmf: roundN(cmf, 2), bwPct: roundN(bwPct, 1), maDisp: roundN(maDisp, 2),
+      rsrs: roundN(rsrs, 2), rsrsVel3: roundN(rv3, 2), er14: roundN(er14, 2),
+      cmf: roundN(cmf, 2), bwPct: roundN(bwPct, 1), maDisp: roundN(maDisp, 2),
       rs20: roundN(rs20, 2), captainTag, xiao3: hlUp, confirmStage,
-      volRatio20: roundN(volR20, 2), upperShadow: roundN(upperSh, 2), highPos60: roundN(hiPos60, 1),
+      volRatio20: roundN(volR20, 2), upperShadow: roundN(upperSh, 2), highPos60: roundN(hiPos60, 1), lowPos60: roundN(loPos60, 1),
       earlyBottomSignal, topWarnPulse, earlyWarningTag,
       trendScore, escapeScore: escScore,
       subScores: {
@@ -1164,6 +1220,111 @@
     };
   }
 
+  function evaluateLiveTurningPointJs(bars, tech, ev, prevEv, prev2Ev, code, etfCards, existingSeries) {
+    if (!ev || !bars || !bars.length) return {};
+    const idx = bars.length - 1;
+    const strategyProfile = etfCards?.[code]?.strategyProfile || STRATEGY_PROFILE_MAP[code] || 'MOMENTUM_LEADER';
+    const isMr = (strategyProfile === 'CYCLICAL_MEAN_REV' || strategyProfile === 'DIVIDEND_VALUE');
+    const c = ev.close, o = ev.open, e5 = ev.ema5, e10 = ev.ema10, e20 = ev.ema20;
+    const b20Z = ev.bias20Z, hiPos60 = ev.highPos60, loPos60 = ev.lowPos60 ?? 50.0;
+    const rsrs = ev.rsrs, rv3 = ev.rsrsVel3 ?? 0.0, er14 = ev.er14 ?? 0.5, cmf = ev.cmf;
+    const es = ev.escapeScore, dayRet = ev.pct, mh = ev.macdHist;
+    const mhPrev = prevEv ? prevEv.macdHist : mh;
+    const mhPrev2 = prev2Ev ? prev2Ev.macdHist : mhPrev;
+    const mhUp = (mh > mhPrev && mhPrev >= mhPrev2);
+    const prevC = prevEv ? prevEv.close : c;
+    const prevE10 = prevEv ? prevEv.ema10 : e10;
+    const prevE20 = prevEv ? prevEv.ema20 : e20;
+
+    let recLoPos10 = 100.0, recLoB20z10 = 10.0;
+    for (let k = Math.max(0, idx - 10); k <= idx; k++) {
+      let wHi = -Infinity, wLo = Infinity;
+      for (let m = Math.max(0, k - 59); m <= k; m++) {
+        if (bars[m].high > wHi) wHi = bars[m].high;
+        if (bars[m].low < wLo) wLo = bars[m].low;
+      }
+      const lp = wHi > wLo ? (bars[k].low - wLo) / (wHi - wLo) * 100.0 : 50.0;
+      if (lp < recLoPos10) recLoPos10 = lp;
+      if (tech.b20_z[k] < recLoB20z10) recLoB20z10 = tech.b20_z[k];
+    }
+    let minBw5 = 100.0;
+    for (let k = Math.max(0, idx - 5); k <= idx; k++) {
+      if (tech.bwPct[k] < minBw5) minBw5 = tech.bwPct[k];
+    }
+    let hi20Prev = bars[idx].high;
+    if (idx > 0) {
+      hi20Prev = -Infinity;
+      for (let k = Math.max(0, idx - 20); k < idx; k++) {
+        if (bars[k].high > hi20Prev) hi20Prev = bars[k].high;
+      }
+    }
+
+    const topCond = (
+      (hiPos60 >= 82.0 && b20Z >= 1.60 && (rv3 <= -0.35 || (es >= 70 && dayRet < -0.3) || (cmf < -0.05 && dayRet < 0))) ||
+      (b20Z >= 2.15 && (dayRet < -0.3 || rv3 <= -0.25 || cmf < 0)) ||
+      (hiPos60 >= 82.0 && b20Z >= 1.45 && ev.volRatio20 >= 1.85 && (ev.upperShadow >= 0.44 || (c < o && dayRet <= -0.6)))
+    );
+    let botCond = false;
+    if (isMr) {
+      botCond = (
+        ((loPos60 <= 24.0 && b20Z <= -1.10) || b20Z <= -1.55) &&
+        ((c > e5 && dayRet > 0.2) || (mhUp && dayRet > 0.0) || (rv3 >= 0.25 && dayRet >= 0.0))
+      );
+    } else {
+      botCond = (
+        (recLoPos10 <= 25.0 && recLoB20z10 <= -1.05 && c >= e10 && (prevC < prevE10 || (c >= e20 && prevC < prevE20)) && (rsrs > -0.15 || rv3 >= 0.25) && mh > mhPrev) ||
+        (recLoPos10 <= 20.0 && c >= e20 && prevC < prevE20 && rsrs >= 0.10)
+      );
+    }
+    const brkCond = (minBw5 <= 20.0 && c > hi20Prev && c > e20 && rsrs >= 0.25 && er14 >= 0.35 && dayRet >= 0.6);
+
+    // Check cooldown against prior bars in existingSeries.turningTypes
+    const serDates = existingSeries?.dates || [];
+    const serTts = existingSeries?.turningTypes || [];
+    const lastIdxBeforeToday = (serDates.length && serDates[serDates.length - 1] === ev.date) ? serDates.length - 1 : serDates.length;
+    function daysSinceType(tp) {
+      for (let i = lastIdxBeforeToday - 1; i >= Math.max(0, lastIdxBeforeToday - 25); i--) {
+        if (serTts[i] === tp) return lastIdxBeforeToday - i;
+      }
+      return 999;
+    }
+
+    let tType = '', tLabel = '', tReason = '';
+    if (topCond && daysSinceType('TOP_TURN') >= 14) {
+      tType = 'TOP_TURN'; tLabel = '▼ 见顶拐点';
+      if (ev.volRatio20 >= 1.85 && ev.upperShadow >= 0.44) tReason = '高位天量长上影避雷针';
+      else if (b20Z >= 2.15) tReason = `极端正乖离(${b20Z >= 0 ? '+' : ''}${b20Z.toFixed(2)}σ)冲顶回落`;
+      else tReason = `60日高位(${Math.round(hiPos60)}%)+RSRS急落(${rv3 >= 0 ? '+' : ''}${rv3.toFixed(2)})`;
+    } else if (botCond && daysSinceType('BOTTOM_TURN') >= 14) {
+      tType = 'BOTTOM_TURN'; tLabel = '▲ 见底拐点';
+      tReason = isMr
+        ? `超跌低吸带(${b20Z >= 0 ? '+' : ''}${b20Z.toFixed(2)}σ)放量/MACD拐头`
+        : `超跌后收复短均线+RSRS转强(${rv3 >= 0 ? '+' : ''}${rv3.toFixed(2)})`;
+    } else if (brkCond && daysSinceType('BREAKOUT_TURN') >= 18) {
+      tType = 'BREAKOUT_TURN'; tLabel = '⚡ 挤压起爆';
+      tReason = `布林挤压(${Math.round(minBw5)}%分位)放量突破20日高点`;
+    }
+
+    // Recent turning point <= 5 bars
+    let recentTp = null;
+    if (tType) {
+      recentTp = { type: tType, label: tLabel, date: ev.date, daysAgo: 0, price: ev.close, reason: tReason };
+    } else {
+      const serReas = existingSeries?.turningReasons || [];
+      const serPx = existingSeries?.prices || [];
+      for (let off = 1; off <= 4; off++) {
+        const si = lastIdxBeforeToday - off;
+        if (si >= 0 && serTts[si]) {
+          const tt = serTts[si];
+          const lbl = tt === 'TOP_TURN' ? '▼ 见顶拐点' : tt === 'BOTTOM_TURN' ? '▲ 见底拐点' : '⚡ 挤压起爆';
+          recentTp = { type: tt, label: lbl, date: serDates[si], daysAgo: off, price: serPx[si], reason: serReas[si] || '' };
+          break;
+        }
+      }
+    }
+    return { turningType: tType, turningLabel: tLabel, turningReason: tReason, recentTurningPoint: recentTp };
+  }
+
   function upsertSeriesPoint(ser, ev) {
     if (!ser || !ser.dates || !ser.dates.length) return;
     const lastIdx = ser.dates.length - 1;
@@ -1179,6 +1340,8 @@
       if (ser.ema20) ser.ema20[lastIdx] = ev.ema20;
       if (ser.ema60) ser.ema60[lastIdx] = ev.ema60;
       if (ser.execWeights) ser.execWeights[lastIdx] = ev.execWeight;
+      if (ser.turningTypes) ser.turningTypes[lastIdx] = ev.turningType || '';
+      if (ser.turningReasons) ser.turningReasons[lastIdx] = ev.turningReason || '';
     } else if (ev.date > lastDt) {
       ser.dates.push(ev.date);
       ser.prices.push(ev.close);
@@ -1192,6 +1355,8 @@
       if (ser.ema60) ser.ema60.push(ev.ema60);
       if (ser.execWeights) ser.execWeights.push(ev.execWeight);
       if (ser.f20) ser.f20.push(null);
+      if (ser.turningTypes) ser.turningTypes.push(ev.turningType || '');
+      if (ser.turningReasons) ser.turningReasons.push(ev.turningReason || '');
     }
   }
 
@@ -1303,10 +1468,12 @@
       if (!bars || bars.length < 60 || !appData.engines?.[code]) return;
       const tech = computeTechJs(bars, liveSeeds[code]);
       const n = bars.length;
+      const evPrev2 = n >= 3 ? evaluateBarDualJs(bars, tech, n - 3, code, macroCtx, idx300Bars, k512Map, k300Map, false) : null;
       const evPrev = evaluateBarDualJs(bars, tech, n - 2, code, macroCtx, idx300Bars, k512Map, k300Map, false);
       Object.assign(evPrev, computeExecutionTargetJs(evPrev, code, appData.etfs));
       const evLatest = evaluateBarDualJs(bars, tech, n - 1, code, macroCtx, idx300Bars, k512Map, k300Map, true);
       Object.assign(evLatest, computeExecutionTargetJs(evLatest, code, appData.etfs));
+      Object.assign(evLatest, evaluateLiveTurningPointJs(bars, tech, evLatest, evPrev, evPrev2, code, appData.etfs, appData.engines[code].series));
       evLatest.deltaTrend = evLatest.trendScore - evPrev.trendScore;
       evLatest.deltaEscape = evLatest.escapeScore - evPrev.escapeScore;
       evLatest.deltaRsrs = roundN(evLatest.rsrs - evPrev.rsrs, 2);
@@ -1339,6 +1506,33 @@
         }
       }
     });
+
+    // Refresh turningRadar & ablationAudit.universeMatrix recentTurningPoint once after all targets update
+    const radar = [];
+    targetCodes.forEach(code => {
+      const lat = appData.engines[code]?.latest;
+      if (lat?.recentTurningPoint) {
+        radar.push({
+          code,
+          short: appData.etfs[code]?.short || code,
+          price: appData.etfs[code]?.price,
+          pct: appData.etfs[code]?.pct,
+          execWeightPct: Math.round((lat.execWeight ?? 0) * 100),
+          ...lat.recentTurningPoint,
+        });
+      }
+    });
+    radar.sort((a, b) => (a.daysAgo - b.daysAgo) || a.code.localeCompare(b.code));
+    appData.turningRadar = radar;
+    if (Array.isArray(appData.ablationAudit?.universeMatrix)) {
+      appData.ablationAudit.universeMatrix.forEach(u => {
+        const lat = appData.engines[u.code]?.latest;
+        if (lat) {
+          u.execWeightPct = Math.round((lat.execWeight ?? 0) * 100);
+          u.recentTurningPoint = lat.recentTurningPoint || null;
+        }
+      });
+    }
 
     // 5. Recompute daily conclusions, classic rule matches & live conclusion log entry
     appData.obsDate = liveDate;
@@ -1427,6 +1621,7 @@
     computeDynamicLevelsJs,
     evaluateBarDualJs,
     computeExecutionTargetJs,
+    evaluateLiveTurningPointJs,
     parseSinaIndustryObj,
     buildDailyConclusionsAndRulesJs,
     applyLiveQuotesAndBoards,
