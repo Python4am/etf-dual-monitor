@@ -1220,9 +1220,9 @@
     };
   }
 
-  function evaluateLiveTurningPointJs(bars, tech, ev, prevEv, prev2Ev, code, etfCards, existingSeries) {
+  function evaluateLiveTurningPointJs(bars, tech, ev, prevEv, prev2Ev, code, etfCards, existingSeries, barIdx) {
     if (!ev || !bars || !bars.length) return {};
-    const idx = bars.length - 1;
+    const idx = (barIdx !== undefined && barIdx !== null) ? barIdx : bars.length - 1;
     const strategyProfile = etfCards?.[code]?.strategyProfile || STRATEGY_PROFILE_MAP[code] || 'MOMENTUM_LEADER';
     const isMr = (strategyProfile === 'CYCLICAL_MEAN_REV' || strategyProfile === 'DIVIDEND_VALUE');
     const c = ev.close, o = ev.open, e5 = ev.ema5, e10 = ev.ema10, e20 = ev.ema20;
@@ -1281,7 +1281,8 @@
     // Check cooldown against prior bars in existingSeries.turningTypes
     const serDates = existingSeries?.dates || [];
     const serTts = existingSeries?.turningTypes || [];
-    const lastIdxBeforeToday = (serDates.length && serDates[serDates.length - 1] === ev.date) ? serDates.length - 1 : serDates.length;
+    const exactIdx = serDates.indexOf(ev.date);
+    const lastIdxBeforeToday = exactIdx >= 0 ? exactIdx : serDates.length;
     function daysSinceType(tp) {
       for (let i = lastIdxBeforeToday - 1; i >= Math.max(0, lastIdxBeforeToday - 25); i--) {
         if (serTts[i] === tp) return lastIdxBeforeToday - i;
@@ -1327,22 +1328,24 @@
 
   function upsertSeriesPoint(ser, ev) {
     if (!ser || !ser.dates || !ser.dates.length) return;
-    const lastIdx = ser.dates.length - 1;
-    const lastDt = ser.dates[lastIdx];
-    if (lastDt === ev.date) {
-      ser.prices[lastIdx] = ev.close;
-      if (ser.opens) ser.opens[lastIdx] = ev.open;
-      ser.trends[lastIdx] = ev.trendScore;
-      ser.escapes[lastIdx] = ev.escapeScore;
-      ser.regimes[lastIdx] = ev.regimeKey;
-      ser.rsrs[lastIdx] = ev.rsrs;
-      ser.cmf[lastIdx] = ev.cmf;
-      if (ser.ema20) ser.ema20[lastIdx] = ev.ema20;
-      if (ser.ema60) ser.ema60[lastIdx] = ev.ema60;
-      if (ser.execWeights) ser.execWeights[lastIdx] = ev.execWeight;
-      if (ser.turningTypes) ser.turningTypes[lastIdx] = ev.turningType || '';
-      if (ser.turningReasons) ser.turningReasons[lastIdx] = ev.turningReason || '';
-    } else if (ev.date > lastDt) {
+    const hitIdx = ser.dates.indexOf(ev.date);
+    if (hitIdx >= 0) {
+      ser.prices[hitIdx] = ev.close;
+      if (ser.opens) ser.opens[hitIdx] = ev.open;
+      ser.trends[hitIdx] = ev.trendScore;
+      ser.escapes[hitIdx] = ev.escapeScore;
+      ser.regimes[hitIdx] = ev.regimeKey;
+      ser.rsrs[hitIdx] = ev.rsrs;
+      ser.cmf[hitIdx] = ev.cmf;
+      if (ser.ema20) ser.ema20[hitIdx] = ev.ema20;
+      if (ser.ema60) ser.ema60[hitIdx] = ev.ema60;
+      if (ser.execWeights) ser.execWeights[hitIdx] = ev.execWeight;
+      if (ser.turningTypes) ser.turningTypes[hitIdx] = ev.turningType || '';
+      if (ser.turningReasons) ser.turningReasons[hitIdx] = ev.turningReason || '';
+      return;
+    }
+    const lastDt = ser.dates[ser.dates.length - 1];
+    if (ev.date > lastDt) {
       ser.dates.push(ev.date);
       ser.prices.push(ev.close);
       if (ser.opens) ser.opens.push(ev.open);
@@ -1357,12 +1360,31 @@
       if (ser.f20) ser.f20.push(null);
       if (ser.turningTypes) ser.turningTypes.push(ev.turningType || '');
       if (ser.turningReasons) ser.turningReasons.push(ev.turningReason || '');
+    } else {
+      // Insert in chronological position if backfilling a date before lastDt
+      let insIdx = ser.dates.findIndex(d => d > ev.date);
+      if (insIdx < 0) insIdx = ser.dates.length;
+      ser.dates.splice(insIdx, 0, ev.date);
+      ser.prices.splice(insIdx, 0, ev.close);
+      if (ser.opens) ser.opens.splice(insIdx, 0, ev.open);
+      ser.trends.splice(insIdx, 0, ev.trendScore);
+      ser.escapes.splice(insIdx, 0, ev.escapeScore);
+      ser.regimes.splice(insIdx, 0, ev.regimeKey);
+      ser.rsrs.splice(insIdx, 0, ev.rsrs);
+      ser.cmf.splice(insIdx, 0, ev.cmf);
+      if (ser.ema20) ser.ema20.splice(insIdx, 0, ev.ema20);
+      if (ser.ema60) ser.ema60.splice(insIdx, 0, ev.ema60);
+      if (ser.execWeights) ser.execWeights.splice(insIdx, 0, ev.execWeight);
+      if (ser.f20) ser.f20.splice(insIdx, 0, null);
+      if (ser.turningTypes) ser.turningTypes.splice(insIdx, 0, ev.turningType || '');
+      if (ser.turningReasons) ser.turningReasons.splice(insIdx, 0, ev.turningReason || '');
     }
   }
 
-  function applyLiveQuotesAndBoards(appData, liveQuotesMap, sinaIndustryObj) {
-    if (!appData) return { updatedCount: 0, liveDate: appData?.obsDate, sessionInfo: null };
+  function applyLiveQuotesAndBoards(appData, liveQuotesMap, sinaIndustryObj, recentKlinesMap) {
+    if (!appData) return { updatedCount: 0, klineBackfilledCount: 0, liveDate: appData?.obsDate, sessionInfo: null };
     const quotes = liveQuotesMap || {};
+    const klinesIn = recentKlinesMap || {};
     const shQ = quotes['sh000001'];
     const szQ = quotes['sz399001'];
     const refTimeRaw = (shQ && shQ.rawTime) || (quotes['sh588710'] && quotes['sh588710'].rawTime) || null;
@@ -1387,19 +1409,38 @@
       }
     }
 
-    // 3. Recompute 27 constituent stocks live + resonance summary
+    // 3. Recompute constituent stocks live (price, ema20, bias20, ret5d, trendTag) + resonance summary
     let updatedCount = 0;
     const stocks = appData.stocks || [];
     stocks.forEach(st => {
       const q = quotes[`${st.prefix}${st.code}`];
       if (!q || !(q.price > 0)) return;
+      if (st._baseEma20 === undefined) {
+        st._baseEma20 = st.ema20;
+        st._baseTechAsOf = st.techAsOf || appData.obsDate;
+      }
       st.price = roundN(q.price, 2);
       st.pct = roundN(q.pct, 2);
       if (q.turnoverYi > 0) st.turnoverYi = roundN(q.turnoverYi, 2);
       if (st.high52) st.dd52 = roundN((q.price / st.high52 - 1.0) * 100.0, 1);
+
+      // Keep EMA20 and 5-day momentum synced across trading days
+      if (liveDate === st._baseTechAsOf && st.prevEma20 > 0) {
+        st.ema20 = roundN((q.price * 2.0 + st.prevEma20 * 19.0) / 21.0, 2);
+        if (st.close5Ago > 0) st.ret5d = roundN((q.price / st.close5Ago - 1.0) * 100.0, 2);
+      } else if (liveDate > st._baseTechAsOf && st._baseEma20 > 0) {
+        st.ema20 = roundN((q.price * 2.0 + st._baseEma20 * 19.0) / 21.0, 2);
+        if (st.close4Ago > 0) st.ret5d = roundN((q.price / st.close4Ago - 1.0) * 100.0, 2);
+      }
+
       if (st.ema20 > 0) {
         st.bias20 = roundN((q.price / st.ema20 - 1.0) * 100.0, 2);
         st.aboveEma20 = q.price >= st.ema20;
+        const r5 = st.ret5d ?? 0;
+        if (st.aboveEma20 && r5 >= 3.0) st.trendTag = '强势领涨';
+        else if (st.aboveEma20) st.trendTag = '多头稳步';
+        else if (st.bias20 >= -3.0) st.trendTag = '震荡整理';
+        else st.trendTag = '空头弱势';
       }
       updatedCount++;
     });
@@ -1419,16 +1460,39 @@
       appData.constituentSummary[code] = { total, upCount, above20Count, above20Pct, avgRet5d, resonanceLabel };
     });
 
-    // 4. Stitch today's live OHLCV into liveOhlcv[code] & recompute all dual engines
+    // 4. Backfill recent split-adjusted K-lines (repair stale intraday tail / missed days) + stitch live OHLCV
     const liveOhlcv = appData.liveOhlcv || {};
     const liveSeeds = appData.liveSeeds || {};
     const barsMap = {};
+    const dirtyFromMap = {};
+    let klineBackfilledCount = 0;
     const etfAllCodes = Object.keys(appData.etfs || {}).filter(c => c !== '000001.SS');
     const allTrack = [...new Set([...etfAllCodes, '510300', '000001.SS'])];
     allTrack.forEach(code => {
       const rawArr = liveOhlcv[code];
       if (!rawArr || !rawArr.length) return;
-      const bars = rawArr.map(r => ({ date: r[0], open: r[1], high: r[2], low: r[3], close: r[4], vol: r[5], amt: r[6] }));
+      const byDate = new Map();
+      rawArr.forEach(r => {
+        if (r && r[0] && r[4] > 0) byDate.set(r[0], [r[0], r[1], r[2], r[3], r[4], r[5], r[6]]);
+      });
+
+      const oldLastDt = rawArr[rawArr.length - 1][0];
+      let earliestDirty = oldLastDt;
+      const extK = klinesIn[code];
+      if (Array.isArray(extK) && extK.length >= 2) {
+        const firstNewDt = extK[0][0];
+        if (firstNewDt && firstNewDt < earliestDirty) earliestDirty = firstNewDt;
+        extK.forEach(r => {
+          if (r && r[0] && r[4] > 0) {
+            const prev = byDate.get(r[0]);
+            // Prefer historical seed amt when Tencent qfqday amt differs slightly only if date already existed AND not the stale tail
+            const useAmt = (prev && r[0] < oldLastDt && prev[6] > 0 && Math.abs(prev[4] - r[4]) / r[4] < 0.002) ? prev[6] : r[6];
+            byDate.set(r[0], [r[0], r[1], r[2], r[3], r[4], r[5], useAmt]);
+          }
+        });
+        klineBackfilledCount++;
+      }
+
       const sym = getSym(code, appData.etfs);
       const q = quotes[sym];
       const isIdx = (code === '000001.SS');
@@ -1441,18 +1505,15 @@
         const vol = (q.vol || 0) * scale;
         const amtYi = (q.turnoverYi || 0) * scale;
         const amt = amtYi > 0 ? amtYi * 1e8 : (isIdx ? vol * px : vol * 100.0 * px);
-        const newBar = { date: q.date, open: o, close: px, high: hi, low: lo, vol, amt };
-        const lastDt = bars[bars.length - 1].date;
-        if (q.date > lastDt) {
-          bars.push(newBar);
-          rawArr.push([q.date, o, hi, lo, px, vol, amt]);
-        } else if (q.date === lastDt) {
-          bars[bars.length - 1] = newBar;
-          rawArr[rawArr.length - 1] = [q.date, o, hi, lo, px, vol, amt];
-        }
+        if (q.date < earliestDirty) earliestDirty = q.date;
+        byDate.set(q.date, [q.date, o, hi, lo, px, vol, amt]);
         updatedCount++;
       }
-      barsMap[code] = bars;
+
+      const sortedRows = Array.from(byDate.keys()).sort().map(dt => byDate.get(dt));
+      liveOhlcv[code] = sortedRows;
+      dirtyFromMap[code] = earliestDirty;
+      barsMap[code] = sortedRows.map(r => ({ date: r[0], open: r[1], high: r[2], low: r[3], close: r[4], vol: r[5], amt: r[6] }));
     });
 
     const idx300Bars = barsMap['510300'] || [];
@@ -1468,17 +1529,32 @@
       if (!bars || bars.length < 60 || !appData.engines?.[code]) return;
       const tech = computeTechJs(bars, liveSeeds[code]);
       const n = bars.length;
-      const evPrev2 = n >= 3 ? evaluateBarDualJs(bars, tech, n - 3, code, macroCtx, idx300Bars, k512Map, k300Map, false) : null;
-      const evPrev = evaluateBarDualJs(bars, tech, n - 2, code, macroCtx, idx300Bars, k512Map, k300Map, false);
-      Object.assign(evPrev, computeExecutionTargetJs(evPrev, code, appData.etfs));
-      const evLatest = evaluateBarDualJs(bars, tech, n - 1, code, macroCtx, idx300Bars, k512Map, k300Map, true);
-      Object.assign(evLatest, computeExecutionTargetJs(evLatest, code, appData.etfs));
-      Object.assign(evLatest, evaluateLiveTurningPointJs(bars, tech, evLatest, evPrev, evPrev2, code, appData.etfs, appData.engines[code].series));
-      evLatest.deltaTrend = evLatest.trendScore - evPrev.trendScore;
-      evLatest.deltaEscape = evLatest.escapeScore - evPrev.escapeScore;
-      evLatest.deltaRsrs = roundN(evLatest.rsrs - evPrev.rsrs, 2);
+      const dirtyDt = dirtyFromMap[code] || liveDate;
+      let dirtyIdx = bars.findIndex(b => b.date >= dirtyDt);
+      if (dirtyIdx < 0) dirtyIdx = n - 1;
+      const startIdx = Math.max(2, Math.min(n - 3, dirtyIdx));
 
-      // Update card + dynamic levels + latest signal + series tail
+      let evPrev2 = startIdx >= 2 ? evaluateBarDualJs(bars, tech, startIdx - 2, code, macroCtx, idx300Bars, k512Map, k300Map, false) : null;
+      let evPrev = evaluateBarDualJs(bars, tech, startIdx - 1, code, macroCtx, idx300Bars, k512Map, k300Map, false);
+      Object.assign(evPrev, computeExecutionTargetJs(evPrev, code, appData.etfs));
+
+      let evLatest = evPrev;
+      const ser = appData.engines[code].series;
+      for (let bi = startIdx; bi < n; bi++) {
+        const isLast = (bi === n - 1);
+        const evCur = evaluateBarDualJs(bars, tech, bi, code, macroCtx, idx300Bars, k512Map, k300Map, isLast);
+        Object.assign(evCur, computeExecutionTargetJs(evCur, code, appData.etfs));
+        Object.assign(evCur, evaluateLiveTurningPointJs(bars, tech, evCur, evPrev, evPrev2, code, appData.etfs, ser, bi));
+        evCur.deltaTrend = evCur.trendScore - evPrev.trendScore;
+        evCur.deltaEscape = evCur.escapeScore - evPrev.escapeScore;
+        evCur.deltaRsrs = roundN(evCur.rsrs - evPrev.rsrs, 2);
+        upsertSeriesPoint(ser, evCur);
+        evPrev2 = evPrev;
+        evPrev = evCur;
+        evLatest = evCur;
+      }
+
+      // Update card + dynamic levels + latest signal
       const card = appData.etfs[code];
       const sym = getSym(code, appData.etfs);
       const q = quotes[sym];
@@ -1491,7 +1567,6 @@
         card.latestSignal = evLatest;
       }
       appData.engines[code].latest = evLatest;
-      upsertSeriesPoint(appData.engines[code].series, evLatest);
 
       // Update latest real-time coordinate in examples
       const exArr = appData.examples?.[code];
@@ -1611,7 +1686,23 @@
       }
     }
 
-    return { updatedCount, liveDate: appData.obsDate, sessionInfo };
+    // 6. Sync Tab ③ fieldStatus dates & summary values with browser live refresh
+    appData.fieldStatus = appData.fieldStatus || {};
+    const liveTimeTag = `${liveDate}${sessionInfo?.hhmm && sessionInfo.hhmm !== '--:--' ? ' ' + sessionInfo.hhmm : ''}`;
+    if (Object.keys(quotes).length > 0) {
+      appData.fieldStatus['实盘行情快照（15只ETF+上证+核心成分股）'] = `正常 · 成功更新 ${Object.keys(quotes).length} 只去重标的 (浏览器腾讯实时 @ ${liveTimeTag})`;
+    }
+    if (appData.macro?.ashareTurnoverTril !== undefined) {
+      appData.fieldStatus['沪深两市总成交额'] = `正常 · ${appData.macro.ashareTurnoverTril} 万亿元 (${liveTimeTag})`;
+    }
+    if (appData.boardRanking && sinaIndustryObj) {
+      appData.fieldStatus['全市场行业成交金额榜与扩散率'] = `正常 · ${appData.boardRanking.totalBoards}个行业，扩散度 ${appData.boardRanking.breadthPct}% (${liveTimeTag})`;
+    }
+    appData.fieldStatus['浏览器近35日复权日K回补'] = klineBackfilledCount > 0
+      ? `正常 · 已回补 ${klineBackfilledCount}/${allTrack.length} 路复权日线 (${liveDate})`
+      : '降级 · 仅使用实时单点快照（未获取到日K回补）';
+
+    return { updatedCount, klineBackfilledCount, liveDate: appData.obsDate, sessionInfo };
   }
 
   return {

@@ -1111,6 +1111,102 @@
       });
     }
 
+    function fetchRecentKlineSingleJsonp(code, sym, isIdx) {
+      function tryTencent() {
+        return new Promise((resolve) => {
+          const varName = `kline_${sym.replace(/[^a-zA-Z0-9]/g, '_')}_${Math.random().toString(36).slice(2, 7)}`;
+          const script = document.createElement('script');
+          let done = false;
+          const cleanup = () => { try { delete window[varName]; } catch (_) {} script.remove(); };
+          const timer = setTimeout(() => { if (!done) { done = true; cleanup(); resolve(null); } }, 6000);
+          script.src = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?_var=${varName}&param=${sym},day,,,35,qfq&_=${Date.now()}`;
+          script.onload = () => {
+            if (done) return;
+            done = true; clearTimeout(timer);
+            try {
+              const j = window[varName]?.data?.[sym];
+              const rawBars = j ? (j.qfqday || j.day || []) : [];
+              const parsed = [];
+              rawBars.forEach(it => {
+                if (!it || it.length < 5) return;
+                const dt = String(it[0]);
+                const o = parseFloat(it[1]), c = parseFloat(it[2]), h = parseFloat(it[3]), l = parseFloat(it[4]);
+                const v = parseFloat(it[5] || 0);
+                if (dt && c > 0 && o > 0) {
+                  parsed.push([dt, o, Math.max(h, c, o), Math.min(l, c, o), c, v, isIdx ? v * c : v * 100.0 * c]);
+                }
+              });
+              cleanup();
+              resolve(parsed.length >= 5 ? parsed : null);
+            } catch (_) {
+              cleanup();
+              resolve(null);
+            }
+          };
+          script.onerror = () => { if (!done) { done = true; clearTimeout(timer); cleanup(); resolve(null); } };
+          document.body.appendChild(script);
+        });
+      }
+
+      function tryEastmoney() {
+        return new Promise((resolve) => {
+          const cbName = `emKline_${sym.replace(/[^a-zA-Z0-9]/g, '_')}_${Math.random().toString(36).slice(2, 7)}`;
+          const secid = `${sym.startsWith('sh') ? 1 : 0}.${sym.slice(2)}`;
+          const script = document.createElement('script');
+          let done = false;
+          const cleanup = () => { try { delete window[cbName]; } catch (_) {} script.remove(); };
+          const timer = setTimeout(() => { if (!done) { done = true; cleanup(); resolve(null); } }, 6000);
+          window[cbName] = (resp) => {
+            if (done) return;
+            done = true; clearTimeout(timer);
+            try {
+              const klines = resp?.data?.klines || [];
+              const parsed = [];
+              klines.forEach(line => {
+                const p = String(line).split(',');
+                if (p.length < 6) return;
+                const dt = p[0];
+                const o = parseFloat(p[1]), c = parseFloat(p[2]), h = parseFloat(p[3]), l = parseFloat(p[4]);
+                const v = parseFloat(p[5] || 0), amt = parseFloat(p[6] || 0);
+                if (dt && c > 0 && o > 0) {
+                  parsed.push([dt, o, Math.max(h, c, o), Math.min(l, c, o), c, v, amt > 0 ? amt : (isIdx ? v * c : v * 100.0 * c)]);
+                }
+              });
+              cleanup();
+              resolve(parsed.length >= 5 ? parsed : null);
+            } catch (_) {
+              cleanup();
+              resolve(null);
+            }
+          };
+          script.src = `https://push2his.eastmoney.com/api/qt/stock/kline/get?cb=${cbName}&secid=${secid}&klt=101&fqt=1&end=20500101&lmt=35&fields1=f1,f2&fields2=f51,f52,f53,f54,f55,f56,f57&_=${Date.now()}`;
+          script.onerror = () => { if (!done) { done = true; clearTimeout(timer); cleanup(); resolve(null); } };
+          document.body.appendChild(script);
+        });
+      }
+
+      return tryTencent().then(res => (res && res.length >= 5) ? res : tryEastmoney());
+    }
+
+    async function fetchRecentKlinesJsonp() {
+      if (!appData) return {};
+      const etfCodes = Object.keys(appData.etfs || {}).filter(c => c !== '000001.SS');
+      const allTrack = [...new Set([...etfCodes, '510300', '000001.SS'])];
+      const out = {};
+      for (let i = 0; i < allTrack.length; i += 9) {
+        const batch = allTrack.slice(i, i + 9);
+        const rows = await Promise.all(batch.map(code => {
+          const sym = getSym(code);
+          const isIdx = (code === '000001.SS');
+          return fetchRecentKlineSingleJsonp(code, sym, isIdx).then(bars => [code, bars]);
+        }));
+        rows.forEach(([code, bars]) => {
+          if (bars && bars.length) out[code] = bars;
+        });
+      }
+      return out;
+    }
+
     function getRegimeBadgeStyle(key) {
       if (key === 'UPTREND') return { cls: 'bg-emerald-500 text-slate-950', tag: '🟢 上升趋势/右侧进攻' };
       if (key === 'CONSOLIDATION') return { cls: 'bg-sky-400 text-slate-950', tag: '🔵 筑底/蓄势过渡' };
@@ -2107,11 +2203,14 @@
       const oosSign = (audit.oos20ExcessPct ?? 0) >= 0 ? '+' : '';
       const stratMetaShort = appData.engines[btTarget]?.latest?.strategyProfileLabel || appData.etfs[btTarget]?.strategyProfileLabel || '独立分级策略';
       const ts = audit.turnStats || {};
+      const topCntTxt = (ts.topRawCount && ts.topRawCount !== ts.topCount) ? `${ts.topCount ?? 0}/${ts.topRawCount}次` : `${ts.topCount ?? 0}次`;
+      const botCntTxt = (ts.botRawCount && ts.botRawCount !== ts.botCount) ? `${ts.botCount ?? 0}/${ts.botRawCount}次` : `${ts.botCount ?? 0}次`;
+      const brkCntTxt = (ts.brkRawCount && ts.brkRawCount !== ts.brkCount) ? `${ts.brkCount ?? 0}/${ts.brkRawCount}次` : `${ts.brkCount ?? 0}次`;
       const icSummary = `T~f20 IC=${audit.trendIc20 >= 0 ? '+' : ''}${audit.trendIc20 ?? '--'} ｜ E~dd20 IC=${audit.riskIcDd20 >= 0 ? '+' : ''}${audit.riskIcDd20 ?? '--'}`;
-      const turnSummary = `顶(${ts.topCount ?? 0}次 命中${ts.topHitPct ?? '--'}% vs 基准${ts.topBasePct ?? '--'}%) · 底(${ts.botCount ?? 0}次 命中${ts.botHitPct ?? '--'}% · 均涨${ts.botAvgF20 !== null && ts.botAvgF20 !== undefined ? (ts.botAvgF20 >= 0 ? '+' : '') + ts.botAvgF20 + '%' : '--'})`;
+      const turnSummary = `顶(${topCntTxt} 命中${ts.topHitPct ?? '--'}% vs 基准${ts.topBasePct ?? '--'}%) · 底(${botCntTxt} 命中${ts.botHitPct ?? '--'}% · 均涨${ts.botAvgF20 !== null && ts.botAvgF20 !== undefined ? (ts.botAvgF20 >= 0 ? '+' : '') + ts.botAvgF20 + '%' : '--'})`;
       document.getElementById('btAuditCard').innerHTML = [
-        { k: '前瞻 Spearman 预测力 (20日)', v: icSummary, sub: `挤压起爆 ${ts.brkCount ?? 0}次 (后20日均 ${ts.brkAvgF20 !== null && ts.brkAvgF20 !== undefined ? (ts.brkAvgF20 >= 0 ? '+' : '') + ts.brkAvgF20 + '%' : '--'})`, cls: 'bg-indigo-50 border-indigo-200 text-indigo-900' },
-        { k: `显式拐点准确率 (±${ts.thresholdPct ?? 7}%阈值)`, v: turnSummary, sub: `大顶召回 ${audit.peakWarned ?? 0}/${audit.majorPeaks ?? 0} · 大底召回 ${audit.troughWarned ?? 0}/${audit.majorTroughs ?? 0}`, cls: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
+        { k: '前瞻 Spearman 预测力 (20日)', v: icSummary, sub: `挤压起爆 ${brkCntTxt} (后20日均 ${ts.brkAvgF20 !== null && ts.brkAvgF20 !== undefined ? (ts.brkAvgF20 >= 0 ? '+' : '') + ts.brkAvgF20 + '%' : '--'})`, cls: 'bg-indigo-50 border-indigo-200 text-indigo-900' },
+        { k: `显式拐点准确率 (±${ts.thresholdPct ?? 7}% · 已结算分母·剔除近20日)`, v: turnSummary, sub: `大顶召回 ${audit.peakWarned ?? 0}/${audit.majorPeaks ?? 0} · 大底召回 ${audit.troughWarned ?? 0}/${audit.majorTroughs ?? 0}`, cls: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
         { k: `独立策略全周期实盘 (${stratMetaShort})`, v: `${audit.v7ReturnPct >= 0 ? '+' : ''}${audit.v7ReturnPct ?? '--'}% vs 裸${audit.bhReturnPct >= 0 ? '+' : ''}${audit.bhReturnPct ?? '--'}%`, sub: `超额 ${exSign}${audit.excessPct ?? '--'}pp ｜ 回撤 ${audit.v7MaxDdPct ?? '--'}% vs ${audit.bhMaxDdPct ?? '--'}% ｜ 夏普 ${audit.sharpe ?? '--'}`, cls: 'bg-amber-50 border-amber-200 text-amber-900' },
         { k: `时间后20%保留验证 (${audit.oos20StartDate || '--'}~)`, v: `超额 ${oosSign}${audit.oos20ExcessPct ?? '--'}pp (${audit.oos20ReturnPct >= 0 ? '+' : ''}${audit.oos20ReturnPct ?? '--'}% vs 裸${audit.oos20BhReturnPct >= 0 ? '+' : ''}${audit.oos20BhReturnPct ?? '--'}%)`, sub: `OOS最大回撤 ${audit.oos20MaxDdPct ?? '--'}% ｜ 换手 ${audit.strategyTurnover ?? '--'}x`, cls: 'bg-slate-50 border-slate-200 text-slate-900' },
       ].map(x => `<div class="rounded-xl border p-3 ${x.cls}"><div class="text-[11px] opacity-80">${x.k}</div><div class="text-sm font-black mono mt-1">${x.v}</div><div class="text-[11px] opacity-80 mt-0.5">${x.sub}</div></div>`).join('');
@@ -2597,18 +2696,23 @@
       spin.classList.add('animate-spin');
       try {
         await fetchDashboardData();
-        const [quotesMap, sinaObj] = await Promise.all([fetchTencentLiveJsonp(), fetchSinaIndustryJsonp()]);
-        let liveCnt = 0;
-        if (window.EtfLiveEngine && Object.keys(quotesMap || {}).length > 0) {
-          const res = window.EtfLiveEngine.applyLiveQuotesAndBoards(appData, quotesMap, sinaObj);
+        const [quotesMap, sinaObj, recentKlinesMap] = await Promise.all([
+          fetchTencentLiveJsonp(),
+          fetchSinaIndustryJsonp(),
+          fetchRecentKlinesJsonp(),
+        ]);
+        let liveCnt = 0, klineCnt = 0;
+        if (window.EtfLiveEngine && (Object.keys(quotesMap || {}).length > 0 || Object.keys(recentKlinesMap || {}).length > 0)) {
+          const res = window.EtfLiveEngine.applyLiveQuotesAndBoards(appData, quotesMap, sinaObj, recentKlinesMap);
           liveCnt = res.updatedCount;
+          klineCnt = res.klineBackfilledCount || 0;
         }
         const simIn = document.getElementById('simPriceInput');
         if (simIn) simIn.dataset.forCode = '';
         renderAll();
         if (withToast) {
           showToast(
-            `实盘全量重算完成 (${appData.obsDate})：更新 ${liveCnt} 路行情 ｜ 全A ${appData.macro?.ashareTurnoverTril ?? '--'}万亿 ｜ 49行业扩散 ${appData.boardRanking?.breadthPct ?? '--'}%`,
+            `实盘全量重算完成 (${appData.obsDate})：更新 ${liveCnt} 路行情 · 日K回补 ${klineCnt}/17 ｜ 全A ${appData.macro?.ashareTurnoverTril ?? '--'}万亿 ｜ 49行业扩散 ${appData.boardRanking?.breadthPct ?? '--'}%`,
             'ok'
           );
         }

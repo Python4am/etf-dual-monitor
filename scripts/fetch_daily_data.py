@@ -239,6 +239,7 @@ def fetch_live_quotes_tencent(symbols):
                 h52_idx, l52_idx = (48, 49) if is_hk else (67, 68)
                 out[key] = {
                     "date": dt_str,
+                    "rawTime": raw_dt,
                     "price": round(px, 3),
                     "prevClose": round(float(vals[4] or 0), 3),
                     "open": round(float(vals[5] or px), 3),
@@ -256,6 +257,32 @@ def fetch_live_quotes_tencent(symbols):
     return out
 
 
+def _intraday_vol_scale(raw_time):
+    """Mirror live_engine.js getIntradayProgress volScale so intraday Python & JS stay identical."""
+    s = str(raw_time or "").strip()
+    m = re.match(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$", s)
+    if not m:
+        m = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})", s)
+    if not m:
+        return 1.0
+    hh, mm = int(m.group(4)), int(m.group(5))
+    mins = hh * 60 + mm
+    elapsed = 240
+    is_intraday = False
+    if 9 * 60 + 30 <= mins < 11 * 60 + 30:
+        elapsed = max(5, mins - (9 * 60 + 30))
+        is_intraday = True
+    elif 11 * 60 + 30 <= mins < 13 * 60:
+        elapsed = 120
+        is_intraday = True
+    elif 13 * 60 <= mins < 15 * 60:
+        elapsed = max(121, 120 + (mins - 13 * 60))
+        is_intraday = True
+    if is_intraday and elapsed < 240:
+        return min(6.0, 240.0 / max(elapsed, 1))
+    return 1.0
+
+
 def stitch_live_bar(bars, live_q, is_index=False):
     """Ensure today's intraday/post-close OHLCV bar from qt.gtimg.cn is appended or updated."""
     if not live_q or not live_q.get("date") or not live_q.get("price"):
@@ -267,8 +294,9 @@ def stitch_live_bar(bars, live_q, is_index=False):
     lo = min(float(live_q.get("low") or px), px, o)
     if o <= 0 or hi <= 0 or lo <= 0:
         return bars
-    vol = float(live_q.get("vol") or 0.0)
-    turn_yi = float(live_q.get("turnoverYi") or 0.0)
+    vol_scale = _intraday_vol_scale(live_q.get("rawTime"))
+    vol = float(live_q.get("vol") or 0.0) * vol_scale
+    turn_yi = float(live_q.get("turnoverYi") or 0.0) * vol_scale
     amt = turn_yi * 1e8 if turn_yi > 0 else (vol * px if is_index else vol * 100.0 * px)
     new_bar = {"date": dt, "open": o, "close": px, "high": hi, "low": lo, "vol": vol, "amt": amt}
     if not bars:
@@ -335,7 +363,9 @@ def fetch_stock_short_metrics(symbol, live_q=None):
         closes = [x["close"] for x in bar_dicts]
         if len(closes) < 10:
             return {}
-        e20 = ema_series(closes, 20)[-1]
+        e20_arr = ema_series(closes, 20)
+        e20 = e20_arr[-1]
+        prev_e20 = e20_arr[-2] if len(e20_arr) >= 2 else e20
         c = closes[-1]
         bias20 = (c / e20 - 1.0) * 100.0 if e20 > 0 else 0.0
         ret5d = (c / closes[max(0, len(closes) - 6)] - 1.0) * 100.0 if len(closes) >= 6 else 0.0
@@ -351,6 +381,10 @@ def fetch_stock_short_metrics(symbol, live_q=None):
             tag = "空头弱势"
         return {
             "ema20": round(e20, 2),
+            "prevEma20": round(prev_e20, 3),
+            "close4Ago": round(closes[-5] if len(closes) >= 5 else closes[0], 3),
+            "close5Ago": round(closes[-6] if len(closes) >= 6 else closes[0], 3),
+            "techAsOf": bar_dicts[-1]["date"],
             "bias20": round(bias20, 2),
             "ret5d": round(ret5d, 2),
             "ret20d": round(ret20d, 2),
@@ -1822,17 +1856,24 @@ def compute_warning_audit(bars, evals, start_idx, strategy_profile="MOMENTUM_LEA
     brk_pts = [x for _, x in f20_pairs if x.get("turningType") == "BREAKOUT_TURN"]
     base_dd_pct = round(sum(1 for _, x in f20_pairs if x["fmin20"] <= -thr_pct) / max(1, len(f20_pairs)) * 100.0, 1)
     base_up_pct = round(sum(1 for _, x in f20_pairs if x["fmax20"] >= thr_pct) / max(1, len(f20_pairs)) * 100.0, 1)
+    top_raw = sum(1 for x in evals if x.get("turningType") == "TOP_TURN")
+    bot_raw = sum(1 for x in evals if x.get("turningType") == "BOTTOM_TURN")
+    brk_raw = sum(1 for x in evals if x.get("turningType") == "BREAKOUT_TURN")
     turn_stats = {
         "thresholdPct": thr_pct,
+        "settledSampleCount": len(f20_pairs),
         "topCount": len(top_pts),
+        "topRawCount": top_raw,
         "topHitPct": round(sum(1 for x in top_pts if x["fmin20"] <= -thr_pct) / len(top_pts) * 100.0, 1) if top_pts else None,
         "topBasePct": base_dd_pct,
         "topAvgF20": round(sum(x["f20"] for x in top_pts) / len(top_pts), 2) if top_pts else None,
         "botCount": len(bot_pts),
+        "botRawCount": bot_raw,
         "botHitPct": round(sum(1 for x in bot_pts if x["fmax20"] >= thr_pct) / len(bot_pts) * 100.0, 1) if bot_pts else None,
         "botBasePct": base_up_pct,
         "botAvgF20": round(sum(x["f20"] for x in bot_pts) / len(bot_pts), 2) if bot_pts else None,
         "brkCount": len(brk_pts),
+        "brkRawCount": brk_raw,
         "brkAvgF20": round(sum(x["f20"] for x in brk_pts) / len(brk_pts), 2) if brk_pts else None,
     }
 
