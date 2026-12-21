@@ -1079,11 +1079,15 @@
       });
     }
 
+    let lastQuotesMap = {};
+    let stockKlineCache = {};
+
     async function fetchTencentLiveJsonp() {
       if (!appData) return {};
       const etfSyms = Object.keys(appData.etfs || {}).filter(c => c !== '000001.SS').map(c => getSym(c));
       const allSyms = [...new Set([
-        ...etfSyms, 'sh510300', 'sh000001', 'sz399001',
+        ...etfSyms, 'sh510300', 'sh000001', 'sz399001', 'sh000852',
+        'usSOXX', 'usNVDA', 'usMU', 'usTSLA', 'usVIXY', 'usVIXM', 'usUSO',
         ...(appData.stocks || []).map(s => `${s.prefix}${s.code}`)
       ])];
       const chunks = [];
@@ -1112,14 +1116,14 @@
     }
 
     function fetchRecentKlineSingleJsonp(code, sym, isIdx) {
-      function tryTencent() {
+      function tryTencentUrl(baseUrl) {
         return new Promise((resolve) => {
           const varName = `kline_${sym.replace(/[^a-zA-Z0-9]/g, '_')}_${Math.random().toString(36).slice(2, 7)}`;
           const script = document.createElement('script');
           let done = false;
           const cleanup = () => { try { delete window[varName]; } catch (_) {} script.remove(); };
           const timer = setTimeout(() => { if (!done) { done = true; cleanup(); resolve(null); } }, 6000);
-          script.src = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?_var=${varName}&param=${sym},day,,,35,qfq&_=${Date.now()}`;
+          script.src = `${baseUrl}?_var=${varName}&param=${sym},day,,,35,qfq&_=${Date.now()}`;
           script.onload = () => {
             if (done) return;
             done = true; clearTimeout(timer);
@@ -1185,7 +1189,9 @@
         });
       }
 
-      return tryTencent().then(res => (res && res.length >= 5) ? res : tryEastmoney());
+      return tryTencentUrl('https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get')
+        .then(res => (res && res.length >= 5) ? res : tryTencentUrl('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'))
+        .then(res => (res && res.length >= 5) ? res : tryEastmoney());
     }
 
     async function fetchRecentKlinesJsonp() {
@@ -1193,8 +1199,8 @@
       const etfCodes = Object.keys(appData.etfs || {}).filter(c => c !== '000001.SS');
       const allTrack = [...new Set([...etfCodes, '510300', '000001.SS'])];
       const out = {};
-      for (let i = 0; i < allTrack.length; i += 9) {
-        const batch = allTrack.slice(i, i + 9);
+      for (let i = 0; i < allTrack.length; i += 6) {
+        const batch = allTrack.slice(i, i + 6);
         const rows = await Promise.all(batch.map(code => {
           const sym = getSym(code);
           const isIdx = (code === '000001.SS');
@@ -1202,6 +1208,81 @@
         }));
         rows.forEach(([code, bars]) => {
           if (bars && bars.length) out[code] = bars;
+        });
+      }
+      return out;
+    }
+
+    function fetchMarginJsonp() {
+      return new Promise((resolve) => {
+        const cbName = `emMargin_${Math.random().toString(36).slice(2, 7)}`;
+        const script = document.createElement('script');
+        let done = false;
+        const cleanup = () => { try { delete window[cbName]; } catch (_) {} script.remove(); };
+        const timer = setTimeout(() => { if (!done) { done = true; cleanup(); resolve(null); } }, 6000);
+        window[cbName] = (resp) => {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          const rows = resp?.result?.data || null;
+          cleanup();
+          resolve(Array.isArray(rows) && rows.length >= 2 ? rows : null);
+        };
+        script.src = `https://datacenter-web.eastmoney.com/api/data/v1/get?callback=${cbName}&reportName=RPTA_RZRQ_LSHJ&columns=DIM_DATE,RZYE,RQYE,RZRQYE&pageSize=25&sortColumns=DIM_DATE&sortTypes=-1&_=${Date.now()}`;
+        script.onerror = () => { if (!done) { done = true; cleanup(); resolve(null); } };
+        document.body.appendChild(script);
+      });
+    }
+
+    function fetchImAnchorKlineJsonp() {
+      const anchor = appData?.nationalTeam?.imFutures?.anchorContract;
+      if (!anchor) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const cbName = `emIm_${Math.random().toString(36).slice(2, 7)}`;
+        const script = document.createElement('script');
+        let done = false;
+        const cleanup = () => { try { delete window[cbName]; } catch (_) {} script.remove(); };
+        const timer = setTimeout(() => { if (!done) { done = true; cleanup(); resolve(null); } }, 5000);
+        window[cbName] = (resp) => {
+          if (done) return;
+          done = true; clearTimeout(timer);
+          try {
+            const klines = resp?.data?.klines || [];
+            const last = klines[klines.length - 1];
+            const p = last ? String(last).split(',') : [];
+            const dt = p[0], cl = parseFloat(p[2] || p[1] || 0);
+            cleanup();
+            resolve(dt && cl > 100 ? { date: dt, close: cl } : null);
+          } catch (_) {
+            cleanup();
+            resolve(null);
+          }
+        };
+        script.src = `https://push2his.eastmoney.com/api/qt/stock/kline/get?cb=${cbName}&secid=220.${anchor}&klt=101&fqt=1&end=20500101&lmt=5&fields1=f1,f2&fields2=f51,f52,f53&_=${Date.now()}`;
+        script.onerror = () => { if (!done) { done = true; cleanup(); resolve(null); } };
+        document.body.appendChild(script);
+      });
+    }
+
+    async function fetchStockKlinesJsonp(etfCode) {
+      if (!appData || !Array.isArray(appData.stocks)) return {};
+      const items = appData.stocks.filter(s => s.etf === etfCode);
+      if (!items.length) return {};
+      const out = {};
+      const missing = [];
+      items.forEach(st => {
+        const sym = `${st.prefix}${st.code}`;
+        if (stockKlineCache[sym]) out[sym] = stockKlineCache[sym];
+        else missing.push({ st, sym });
+      });
+      if (missing.length) {
+        const rows = await Promise.all(missing.map(({ st, sym }) =>
+          fetchRecentKlineSingleJsonp(st.code, sym, false).then(bars => [sym, bars])
+        ));
+        rows.forEach(([sym, bars]) => {
+          if (bars && bars.length >= 15) {
+            stockKlineCache[sym] = bars;
+            out[sym] = bars;
+          }
         });
       }
       return out;
@@ -2667,6 +2748,15 @@
       const simIn = document.getElementById('simPriceInput');
       if (simIn) simIn.dataset.forCode = '';
       renderAll();
+      // Lazily backfill constituent stock K-lines if switching to an ETF not yet cached during multi-day live drift
+      if (appData?.stocks?.some(s => s.etf === code && !stockKlineCache[`${s.prefix}${s.code}`] && (s.techAsOf || appData.obsDate) < appData.obsDate)) {
+        fetchStockKlinesJsonp(code).then(stkMap => {
+          if (Object.keys(stkMap).length && window.EtfLiveEngine && Object.keys(lastQuotesMap).length) {
+            window.EtfLiveEngine.applyLiveQuotesAndBoards(appData, lastQuotesMap, null, {}, { stockKlinesMap: stkMap });
+            if (selectedEtf === code) renderConstituentsSection();
+          }
+        });
+      }
     };
 
     window.toggleSop = function(id) { localPrefs.sop[id] = !localPrefs.sop[id]; savePrefs(); renderSopHealthSection(); };
@@ -2696,23 +2786,33 @@
       spin.classList.add('animate-spin');
       try {
         await fetchDashboardData();
-        const [quotesMap, sinaObj, recentKlinesMap] = await Promise.all([
+        stockKlineCache = {};
+        const [quotesMap, sinaObj, recentKlinesMap, marginRows, imKline, activeStockKlines] = await Promise.all([
           fetchTencentLiveJsonp(),
           fetchSinaIndustryJsonp(),
           fetchRecentKlinesJsonp(),
+          fetchMarginJsonp(),
+          fetchImAnchorKlineJsonp(),
+          fetchStockKlinesJsonp(selectedEtf),
         ]);
-        let liveCnt = 0, klineCnt = 0;
-        if (window.EtfLiveEngine && (Object.keys(quotesMap || {}).length > 0 || Object.keys(recentKlinesMap || {}).length > 0)) {
-          const res = window.EtfLiveEngine.applyLiveQuotesAndBoards(appData, quotesMap, sinaObj, recentKlinesMap);
+        lastQuotesMap = quotesMap || {};
+        let liveCnt = 0, klineCnt = 0, macroLive = false;
+        if (window.EtfLiveEngine && (Object.keys(lastQuotesMap).length > 0 || Object.keys(recentKlinesMap || {}).length > 0)) {
+          const res = window.EtfLiveEngine.applyLiveQuotesAndBoards(appData, lastQuotesMap, sinaObj, recentKlinesMap, {
+            marginRows,
+            imKline,
+            stockKlinesMap: activeStockKlines,
+          });
           liveCnt = res.updatedCount;
           klineCnt = res.klineBackfilledCount || 0;
+          macroLive = !!res.macroLiveUpdated;
         }
         const simIn = document.getElementById('simPriceInput');
         if (simIn) simIn.dataset.forCode = '';
         renderAll();
         if (withToast) {
           showToast(
-            `实盘全量重算完成 (${appData.obsDate})：更新 ${liveCnt} 路行情 · 日K回补 ${klineCnt}/17 ｜ 全A ${appData.macro?.ashareTurnoverTril ?? '--'}万亿 ｜ 49行业扩散 ${appData.boardRanking?.breadthPct ?? '--'}%`,
+            `实盘全量重算完成 (${appData.obsDate})：更新 ${liveCnt} 路行情 · 日K回补 ${klineCnt}/17${macroLive ? ' · 宏观&两融已联动' : ''} ｜ 全A ${appData.macro?.ashareTurnoverTril ?? '--'}万亿 ｜ 49行业扩散 ${appData.boardRanking?.breadthPct ?? '--'}%`,
             'ok'
           );
         }

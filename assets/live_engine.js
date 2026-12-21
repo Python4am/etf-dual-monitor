@@ -1381,10 +1381,26 @@
     }
   }
 
-  function applyLiveQuotesAndBoards(appData, liveQuotesMap, sinaIndustryObj, recentKlinesMap) {
-    if (!appData) return { updatedCount: 0, klineBackfilledCount: 0, liveDate: appData?.obsDate, sessionInfo: null };
+  function thirdFridayIso(yy, mm) {
+    // mm is 1-based
+    const d1 = new Date(Date.UTC(yy, mm - 1, 1));
+    const firstFri = 1 + ((5 - d1.getUTCDay() + 7) % 7);
+    const thirdFri = firstFri + 14;
+    return `${yy}-${String(mm).padStart(2, '0')}-${String(thirdFri).padStart(2, '0')}`;
+  }
+
+  function daysBetweenIso(a, b) {
+    if (!a || !b) return 999;
+    const da = new Date(`${a}T00:00:00Z`), db = new Date(`${b}T00:00:00Z`);
+    if (isNaN(da.getTime()) || isNaN(db.getTime())) return 999;
+    return Math.round((db.getTime() - da.getTime()) / 86400000);
+  }
+
+  function applyLiveQuotesAndBoards(appData, liveQuotesMap, sinaIndustryObj, recentKlinesMap, extraLive) {
+    if (!appData) return { updatedCount: 0, klineBackfilledCount: 0, macroLiveUpdated: false, liveDate: appData?.obsDate, sessionInfo: null };
     const quotes = liveQuotesMap || {};
     const klinesIn = recentKlinesMap || {};
+    const extra = extraLive || {};
     const shQ = quotes['sh000001'];
     const szQ = quotes['sz399001'];
     const refTimeRaw = (shQ && shQ.rawTime) || (quotes['sh588710'] && quotes['sh588710'].rawTime) || null;
@@ -1396,6 +1412,144 @@
       appData.macro = appData.macro || {};
       appData.macro.ashareTurnoverTril = roundN((shQ.turnoverYi + szQ.turnoverYi) / 10000.0, 2);
     }
+
+    // 1b. Live global macro context (VIX/VIX3M via VIXY/VIXM, SOXX/NVDA/MU/TSLA, USO/WTI, Margin RZRQ, IM Basis & NT score)
+    appData.macro = appData.macro || {};
+    appData.liveMacroCtx = appData.liveMacroCtx || {};
+    if (!appData._baseLiveMacroCtx) {
+      appData._baseLiveMacroCtx = JSON.parse(JSON.stringify(appData.liveMacroCtx));
+    }
+    const baseMc = appData._baseLiveMacroCtx;
+    const mc = Object.assign({}, baseMc);
+    let macroLiveUpdated = false;
+    const macroUpdatedTags = [];
+
+    // Overnight US single-name / ETF leaders (usSOXX, usNVDA, usMU, usTSLA)
+    [['usSOXX', 'soxx'], ['usNVDA', 'nvda'], ['usMU', 'mu'], ['usTSLA', 'tsla']].forEach(([qKey, mKey]) => {
+      const q = quotes[qKey];
+      if (q && q.price > 0) {
+        appData.macro[mKey] = Object.assign({}, appData.macro[mKey] || {}, { price: roundN(q.price, 2) });
+      }
+    });
+
+    const usAsOf = baseMc.usAsOf || '';
+    const qSoxx = quotes['usSOXX'];
+    if (qSoxx && qSoxx.price > 0 && qSoxx.date && (!usAsOf || qSoxx.date > usAsOf)) {
+      const sr = Array.isArray(baseMc.soxxRecent) ? baseMc.soxxRecent.slice() : [];
+      if (!sr.length || sr[sr.length - 1][0] < qSoxx.date) sr.push([qSoxx.date, qSoxx.price]);
+      else sr[sr.length - 1] = [qSoxx.date, qSoxx.price];
+      if (sr.length >= 6) {
+        const refSoxx = sr[sr.length - 6][1];
+        if (refSoxx > 0) {
+          mc.soxRet5 = roundN((qSoxx.price / refSoxx - 1.0) * 100.0, 2);
+          appData.macro.soxx = Object.assign({}, appData.macro.soxx || {}, { pct5d: mc.soxRet5 });
+          macroLiveUpdated = true;
+          macroUpdatedTags.push(`SOXX5日${mc.soxRet5 >= 0 ? '+' : ''}${mc.soxRet5}%`);
+        }
+      } else if (baseMc.soxxAnchor > 0) {
+        mc.soxRet5 = roundN((qSoxx.price / baseMc.soxxAnchor - 1.0) * 100.0, 2);
+        macroLiveUpdated = true;
+      }
+    }
+
+    const qVixy = quotes['usVIXY'];
+    const qVixm = quotes['usVIXM'];
+    if (qVixy && qVixy.price > 0 && qVixy.date && baseMc.vixyAnchor > 0 && baseMc.vixAnchor > 0 && (!usAsOf || qVixy.date > usAsOf)) {
+      const vixEst = Math.max(9.0, Math.min(85.0, roundN(baseMc.vixAnchor * Math.pow(qVixy.price / baseMc.vixyAnchor, 1.95), 2)));
+      const vr = Array.isArray(baseMc.vixRecent) ? baseMc.vixRecent.slice() : [];
+      if (!vr.length || vr[vr.length - 1][0] < qVixy.date) vr.push([qVixy.date, vixEst]);
+      else vr[vr.length - 1] = [qVixy.date, vixEst];
+      mc.vix = vixEst;
+      const gapUsDays = usAsOf ? daysBetweenIso(usAsOf, qVixy.date) : 1;
+      if (vr.length >= 6) mc.vixPrev5 = vr[vr.length - 6][1];
+      if (gapUsDays > 2) {
+        const winPrior = vr.filter(x => x[0] < qVixy.date && daysBetweenIso(x[0], qVixy.date) <= 15);
+        mc.vixPrev10 = winPrior.length ? Math.max(...winPrior.map(x => x[1])) : (vr.length >= 11 ? vr[vr.length - 11][1] : mc.vixPrev10);
+      } else if (vr.length >= 11) {
+        mc.vixPrev10 = vr[vr.length - 11][1];
+      } else if (vr.length >= 2) {
+        mc.vixPrev10 = Math.max(...vr.slice(0, vr.length - 1).map(x => x[1]));
+      }
+      appData.macro.vix = vixEst;
+      if (qVixm && qVixm.price > 0 && baseMc.vixmAnchor > 0 && baseMc.vix3mAnchor > 0) {
+        const vix3mEst = Math.max(10.0, Math.min(75.0, roundN(baseMc.vix3mAnchor * Math.pow(qVixm.price / baseMc.vixmAnchor, 2.5), 2)));
+        mc.vix3m = vix3mEst;
+        appData.macro.vix3m = vix3mEst;
+        appData.macro.vixTermRatio = roundN(vixEst / vix3mEst, 3);
+      }
+      macroLiveUpdated = true;
+      macroUpdatedTags.push(`VIX≈${vixEst}`);
+    }
+
+    const qUso = quotes['usUSO'];
+    if (qUso && qUso.price > 0 && qUso.date && baseMc.usoAnchor > 0 && baseMc.oilAnchor > 0 && (!usAsOf || qUso.date > usAsOf)) {
+      const oilEst = roundN(baseMc.oilAnchor * (qUso.price / baseMc.usoAnchor), 2);
+      mc.oil = oilEst;
+      appData.macro.oilPrice = oilEst;
+    }
+
+    // Live Margin Balance (Eastmoney RPTA_RZRQ_LSHJ JSONP)
+    let marginLiveAsOf = null;
+    if (Array.isArray(extra.marginRows) && extra.marginRows.length >= 2) {
+      const mLatest = extra.marginRows[0];
+      const rzyeNow = Number(mLatest?.RZYE || 0);
+      if (rzyeNow > 0) {
+        const tril = roundN(rzyeNow / 1e12, 4);
+        appData.macro.marginBalTril = tril;
+        marginLiveAsOf = String(mLatest.DIM_DATE || '').slice(0, 10) || liveDate;
+        const idx20 = Math.min(20, extra.marginRows.length - 1);
+        const rzye20 = Number(extra.marginRows[idx20]?.RZYE || 0);
+        if (rzye20 > 0) {
+          mc.rzChg20 = roundN((rzyeNow / rzye20 - 1.0) * 100.0, 2);
+          appData.macro.margin20dChgPct = mc.rzChg20;
+        }
+        macroLiveUpdated = true;
+        macroUpdatedTags.push(`两融20日${mc.rzChg20 >= 0 ? '+' : ''}${mc.rzChg20}%`);
+      }
+    }
+
+    // Live IM Basis & National Team boost decay
+    let imLiveUpdated = false;
+    const imObj = appData.nationalTeam?.imFutures;
+    const spot1000 = quotes['sh000852']?.price || 0;
+    if (imObj && imObj.anchorContract && extra.imKline && extra.imKline.close > 0 && spot1000 > 0) {
+      const mmMatch = String(imObj.anchorContract).match(/IM(\d{2})(\d{2})/);
+      if (mmMatch) {
+        const expIso = thirdFridayIso(2000 + parseInt(mmMatch[1], 10), parseInt(mmMatch[2], 10));
+        const dte = Math.max(1, daysBetweenIso(liveDate, expIso));
+        const futPx = extra.imKline.close;
+        const annDisc = roundN(((spot1000 - futPx) / spot1000) * (365.0 / dte) * 100.0, 2);
+        imObj.anchorAnnDiscount = annDisc;
+        imObj.spot = roundN(spot1000, 2);
+        imLiveUpdated = true;
+        macroLiveUpdated = true;
+        macroUpdatedTags.push(`IM贴水${annDisc}%`);
+      }
+    }
+    // Recompute ntBoost cleanly so stale T-3 share outflow penalties don't persist indefinitely
+    if (imLiveUpdated || (baseMc.shareStatDate512 && daysBetweenIso(baseMc.shareStatDate512, liveDate) > 4)) {
+      let ntB = Number(baseMc.ntBaseScore ?? 55.0);
+      const t512 = appData.nationalTeam?.tail512100;
+      const t510 = appData.nationalTeam?.tail510300;
+      const tailFresh = t512 && t510 && t512.date === liveDate;
+      if (tailFresh) {
+        if ((t512.tail15mYi || 0) + (t510.tail15mYi || 0) >= 25.0 || (t512.tailSpikeMult || 0) >= 6.0) ntB = 82.0;
+        else if ((t512.tail15mYi || 0) + (t510.tail15mYi || 0) >= 8.0 || (t512.tailSpikeMult || 0) >= 3.0) ntB = 70.0;
+      }
+      const curImDisc = imObj?.anchorAnnDiscount;
+      if (curImDisc !== null && curImDisc !== undefined) {
+        if (curImDisc <= 6.0) ntB += 10.0;
+        else if (curImDisc >= 15.0) ntB -= 18.0;
+      }
+      if (baseMc.shareStatDate512 && daysBetweenIso(baseMc.shareStatDate512, liveDate) <= 4 && baseMc.shareFlow512Yi !== null && baseMc.shareFlow512Yi !== undefined) {
+        if (baseMc.shareFlow512Yi >= 1.0) ntB += 8.0;
+        else if (baseMc.shareFlow512Yi <= -5.0) ntB -= 15.0;
+      }
+      ntB = Math.max(0.0, Math.min(100.0, ntB));
+      mc.ntBoost = roundN(ntB, 2);
+      if (appData.nationalTeam) appData.nationalTeam.compositeScore = roundN(ntB, 1);
+    }
+    appData.liveMacroCtx = mc;
 
     // 2. Live Sina 49-industry board ranking & breadth
     if (sinaIndustryObj) {
@@ -1409,11 +1563,13 @@
       }
     }
 
-    // 3. Recompute constituent stocks live (price, ema20, bias20, ret5d, trendTag) + resonance summary
+    // 3. Recompute constituent stocks live (exact K-line backfill when available, else EMA20/ret5d step) + resonance summary
     let updatedCount = 0;
+    const stockKMap = extra.stockKlinesMap || {};
     const stocks = appData.stocks || [];
     stocks.forEach(st => {
-      const q = quotes[`${st.prefix}${st.code}`];
+      const sym = `${st.prefix}${st.code}`;
+      const q = quotes[sym];
       if (!q || !(q.price > 0)) return;
       if (st._baseEma20 === undefined) {
         st._baseEma20 = st.ema20;
@@ -1424,8 +1580,21 @@
       if (q.turnoverYi > 0) st.turnoverYi = roundN(q.turnoverYi, 2);
       if (st.high52) st.dd52 = roundN((q.price / st.high52 - 1.0) * 100.0, 1);
 
-      // Keep EMA20 and 5-day momentum synced across trading days
-      if (liveDate === st._baseTechAsOf && st.prevEma20 > 0) {
+      const stkBars = stockKMap[sym];
+      if (Array.isArray(stkBars) && stkBars.length >= 15) {
+        const byD = new Map();
+        stkBars.forEach(r => { if (r && r[0] && r[4] > 0) byD.set(r[0], r[4]); });
+        if (q.date) byD.set(q.date, q.price);
+        const datesS = Array.from(byD.keys()).sort();
+        const closes = datesS.map(dt => byD.get(dt));
+        const e20Arr = emaSeriesWithSeed(closes, 20, null);
+        const e20 = e20Arr[e20Arr.length - 1];
+        const cNow = closes[closes.length - 1];
+        st.ema20 = roundN(e20, 2);
+        st.ret5d = closes.length >= 6 ? roundN((cNow / closes[closes.length - 6] - 1.0) * 100.0, 2) : 0.0;
+        st.ret20d = closes.length >= 21 ? roundN((cNow / closes[closes.length - 21] - 1.0) * 100.0, 2) : st.ret20d;
+        st.techAsOf = datesS[datesS.length - 1];
+      } else if (liveDate === st._baseTechAsOf && st.prevEma20 > 0) {
         st.ema20 = roundN((q.price * 2.0 + st.prevEma20 * 19.0) / 21.0, 2);
         if (st.close5Ago > 0) st.ret5d = roundN((q.price / st.close5Ago - 1.0) * 100.0, 2);
       } else if (liveDate > st._baseTechAsOf && st._baseEma20 > 0) {
@@ -1701,8 +1870,17 @@
     appData.fieldStatus['浏览器近35日复权日K回补'] = klineBackfilledCount > 0
       ? `正常 · 已回补 ${klineBackfilledCount}/${allTrack.length} 路复权日线 (${liveDate})`
       : '降级 · 仅使用实时单点快照（未获取到日K回补）';
+    if (marginLiveAsOf) {
+      appData.fieldStatus['沪深两市融资融券余额'] = `正常 · ${roundN(appData.macro.marginBalTril, 2)} 万亿元 (浏览器东财实时 @ ${marginLiveAsOf})`;
+    }
+    if (imLiveUpdated && imObj) {
+      appData.fieldStatus['中金所IM期指年化贴水'] = `正常 · ${imObj.anchorContract} 年化贴水 ${imObj.anchorAnnDiscount}% (浏览器实时 @ ${liveDate})`;
+    }
+    if (macroUpdatedTags.length) {
+      appData.fieldStatus['美股隔夜/VIX联动(浏览器实时)'] = `正常 · ${macroUpdatedTags.join(' · ')} (${liveDate})`;
+    }
 
-    return { updatedCount, klineBackfilledCount, liveDate: appData.obsDate, sessionInfo };
+    return { updatedCount, klineBackfilledCount, macroLiveUpdated, liveDate: appData.obsDate, sessionInfo };
   }
 
   return {

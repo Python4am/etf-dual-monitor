@@ -2700,6 +2700,9 @@ def main():
         ("mu", "MU", int(time.time()) - 86400 * 60, "美光科技(MU)"),
         ("nvda", "NVDA", int(time.time()) - 86400 * 60, "英伟达(NVDA)"),
         ("tsla", "TSLA", int(time.time()) - 86400 * 60, "特斯拉(TSLA·机器人映射)"),
+        ("vixy", "VIXY", int(time.time()) - 86400 * 45, None),
+        ("vixm", "VIXM", int(time.time()) - 86400 * 45, None),
+        ("uso", "USO", int(time.time()) - 86400 * 45, None),
     ]
     def _fetch_one_yf(spec):
         k, sym, p1, cn_name = spec
@@ -2714,7 +2717,8 @@ def main():
     with ThreadPoolExecutor(max_workers=6) as pool:
         for k, mp, lp, cn_name, st_msg in pool.map(_fetch_one_yf, yf_specs):
             yf_maps[k], yf_last[k] = mp, lp
-            field_status[cn_name] = st_msg
+            if cn_name:
+                field_status[cn_name] = st_msg
 
     fed_fwd = {"effr": None, "targetBand": None, "zqSeries": {}, "curve": []}
     try:
@@ -3004,6 +3008,11 @@ def main():
     zq_p20_ctx = 100.0 - lookup_by_date(ctx["zqf"], ref_d20, zq_now_ctx)
     rz_now_ctx = lookup_by_date(ctx["rzrq"], ref_d)
     rz_p20_ctx = lookup_by_date(ctx["rzrq"], ref_d20)
+    vix_dates_sorted = sorted((yf_maps.get("vix") or {}).keys())
+    us_as_of = vix_dates_sorted[-1] if vix_dates_sorted else None
+    vix_recent = [[d_k, round(yf_maps["vix"][d_k], 2)] for d_k in vix_dates_sorted[-12:]]
+    soxx_dates_sorted = sorted((yf_maps.get("soxx") or {}).keys())
+    soxx_recent = [[d_k, round(yf_maps["soxx"][d_k], 3)] for d_k in soxx_dates_sorted[-10:]]
     live_macro_ctx = {
         "us10y": round(lookup_by_date(ctx["tnx"], ref_d, us10y_val), 4),
         "us10yMa60": round(lookup_by_date(ctx["tnx_ma60"], ref_d, us10y_val), 4),
@@ -3016,6 +3025,19 @@ def main():
         "soxRet5": round((sox_now_ctx / sox_p5_ctx - 1.0) * 100.0, 2) if sox_p5_ctx else 0.0,
         "rzChg20": round(((rz_now_ctx["rzyeTril"] / rz_p20_ctx["rzyeTril"]) - 1.0) * 100.0, 2) if (rz_now_ctx and rz_p20_ctx and rz_p20_ctx.get("rzyeTril")) else 0.0,
         "ntBoost": round(nt_boost, 2),
+        "usAsOf": us_as_of,
+        "vixAnchor": round(yf_maps["vix"][us_as_of], 3) if (us_as_of and yf_maps.get("vix", {}).get(us_as_of)) else round(vix_l_ctx, 3),
+        "vix3mAnchor": round(yf_maps["vix3m"][us_as_of], 3) if (us_as_of and yf_maps.get("vix3m", {}).get(us_as_of)) else round(lookup_by_date(ctx["vix3m"], ref_d, vix_l_ctx * 1.08), 3),
+        "vixyAnchor": round(yf_maps["vixy"][us_as_of], 3) if (us_as_of and yf_maps.get("vixy", {}).get(us_as_of)) else None,
+        "vixmAnchor": round(yf_maps["vixm"][us_as_of], 3) if (us_as_of and yf_maps.get("vixm", {}).get(us_as_of)) else None,
+        "soxxAnchor": round(yf_maps["soxx"][us_as_of], 3) if (us_as_of and yf_maps.get("soxx", {}).get(us_as_of)) else None,
+        "usoAnchor": round(yf_maps["uso"][us_as_of], 3) if (us_as_of and yf_maps.get("uso", {}).get(us_as_of)) else None,
+        "oilAnchor": round(lookup_by_date(ctx["oil"], ref_d, 75.0), 2),
+        "vixRecent": vix_recent,
+        "soxxRecent": soxx_recent,
+        "ntBaseScore": 55.0,
+        "shareStatDate512": share_deltas.get("512100", {}).get("statDate"),
+        "shareFlow512Yi": share_deltas.get("512100", {}).get("deltaFlowYi"),
     }
 
     portfolio_core6 = compute_portfolio_rotation_backtest(engines, etf_cards, codes=CORE_6_CODES, min_active=5, switch_cost=0.0005, cash_apy=0.018)
