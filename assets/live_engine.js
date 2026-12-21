@@ -60,7 +60,7 @@
       return {
         volScale,
         isIntraday: true,
-        tag: `🟢 盘中实时 (${t.hhmm} · 已开盘 ${elapsed}/240分 · 量能已折算)`,
+        tag: `🟢 盘中实时 (${t.hhmm} · 已开盘 ${elapsed}/240分 · 量能已折算 · 盘中试算以14:55收盘确认为准)`,
         hhmm: t.hhmm,
         date: t.date,
       };
@@ -738,7 +738,12 @@
     } else if (extremeOverheat && momentumCrack) {
       escScore = Math.max(escScore, 68); topWarnPulse = true; earlyWarningTag = '极端乖离过热折返预警';
     } else if (structBreakdown && (topDivCnt >= 1 || b60Z >= 0.5 || rsrs < -0.20 || vixSpike)) {
-      escScore = Math.max(escScore, 66); topWarnPulse = true; earlyWarningTag = '结构破位风控预警';
+      if (c >= e20) {
+        escScore = Math.max(escScore, 52);
+        earlyWarningTag = '短线回踩警示（仍在EMA20上方）';
+      } else {
+        escScore = Math.max(escScore, 66); topWarnPulse = true; earlyWarningTag = '结构破位风控预警';
+      }
     }
 
     if (cleanGreenBreakout && !blowoffClimax) {

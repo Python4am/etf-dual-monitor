@@ -1297,7 +1297,11 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     elif extreme_overheat and momentum_crack:
         esc_score = max(esc_score, 68); top_warn_pulse = True; early_warning_tag = "极端乖离过热折返预警"
     elif struct_breakdown and (top_div_cnt >= 1 or b60_z >= 0.5 or rsrs < -0.20 or vix_spike):
-        esc_score = max(esc_score, 66); top_warn_pulse = True; early_warning_tag = "结构破位风控预警"
+        if c >= e20:
+            esc_score = max(esc_score, 52)
+            early_warning_tag = "短线回踩警示（仍在EMA20上方）"
+        else:
+            esc_score = max(esc_score, 66); top_warn_pulse = True; early_warning_tag = "结构破位风控预警"
 
     if clean_green_breakout and not blowoff_climax:
         esc_score = min(esc_score, 60)

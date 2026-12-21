@@ -2787,12 +2787,11 @@
       try {
         await fetchDashboardData();
         stockKlineCache = {};
-        const [quotesMap, sinaObj, recentKlinesMap, marginRows, imKline, activeStockKlines] = await Promise.all([
+        const [quotesMap, sinaObj, recentKlinesMap, marginRows, activeStockKlines] = await Promise.all([
           fetchTencentLiveJsonp(),
           fetchSinaIndustryJsonp(),
           fetchRecentKlinesJsonp(),
           fetchMarginJsonp(),
-          fetchImAnchorKlineJsonp(),
           fetchStockKlinesJsonp(selectedEtf),
         ]);
         lastQuotesMap = quotesMap || {};
@@ -2800,7 +2799,7 @@
         if (window.EtfLiveEngine && (Object.keys(lastQuotesMap).length > 0 || Object.keys(recentKlinesMap || {}).length > 0)) {
           const res = window.EtfLiveEngine.applyLiveQuotesAndBoards(appData, lastQuotesMap, sinaObj, recentKlinesMap, {
             marginRows,
-            imKline,
+            imKline: null,
             stockKlinesMap: activeStockKlines,
           });
           liveCnt = res.updatedCount;
