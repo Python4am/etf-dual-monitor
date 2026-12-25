@@ -1399,7 +1399,7 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
         confirm_stage = "右侧确认 (高胜率持股)"
     elif (c > e20 or hl_up) and rsrs >= 0.15 and esc_score < 60:
         confirm_stage = "初步右侧转强 (突破关键阻力试仓)"
-    elif early_bottom_signal or rsrs > rsrs_prev3 or cmf > 0.05 or bw_pct <= 24:
+    elif (early_bottom_signal or rsrs > rsrs_prev3 or cmf > 0.05 or bw_pct <= 24) and day_ret >= -0.5 and regime_key not in ("DOWNTREND", "TOP_RED"):
         confirm_stage = "底部企稳信号 (高赔率左侧潜伏)"
     else:
         confirm_stage = "弱势防守区间 (控仓等待)"
@@ -1419,7 +1419,10 @@ def evaluate_bar_dual(bars, tech, idx, code, ctx):
     elif regime_key == "UPTREND":
         tie_verdict = "上升趋势信号一致：沿20日均线持股，减少频繁差价交易"
     elif regime_key in ("TOP_RED", "DOWNTREND"):
-        tie_verdict = f"防守优先（{early_warning_tag}）：高风险或空头主导，严控回撤，等 RSRS 翻正与波动率收敛"
+        if c < e20 and rsrs > 0:
+            tie_verdict = f"防守优先（{early_warning_tag}）：已跌破20日均线，严控回撤，等放量收复EMA20且资金回流"
+        else:
+            tie_verdict = f"防守优先（{early_warning_tag}）：高风险或空头主导，严控回撤，等 RSRS 翻正与波动率收敛"
     else:
         tie_verdict = "左侧蓄势过渡：分批于支撑区试仓，待放量站稳突破带再加仓"
 
@@ -2439,6 +2442,8 @@ def build_daily_conclusions_and_rules(obs_date, etf_cards, engines, board_data, 
         px = card.get("price", lat["close"])
         lv = card.get("levels", {})
         zone = zone_name_for_price(px, lv) if lv else "--"
+        if zone == "震荡持有观察区" and lat.get("close", px) < lat.get("ema20", px) and lat.get("execWeight", 1.0) == 0.0:
+            zone = "EMA20下方弱势防守区"
         d_tr = lat.get("deltaTrend", 0)
         d_es = lat.get("deltaEscape", 0)
         cs = constituent_summary.get(c)

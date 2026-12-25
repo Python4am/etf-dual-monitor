@@ -822,7 +822,7 @@
     let confirmStage = '弱势防守区间 (控仓等待)';
     if (above7 && adx >= 20 && rsrs >= 0.45 && escScore < 60) confirmStage = '右侧确认 (高胜率持股)';
     else if ((c > e20 || hlUp) && rsrs >= 0.15 && escScore < 60) confirmStage = '初步右侧转强 (突破关键阻力试仓)';
-    else if (earlyBottomSignal || rsrs > rsrsPrev3 || cmf > 0.05 || bwPct <= 24) confirmStage = '底部企稳信号 (高赔率左侧潜伏)';
+    else if ((earlyBottomSignal || rsrs > rsrsPrev3 || cmf > 0.05 || bwPct <= 24) && dayRet >= -0.5 && regimeKey !== 'DOWNTREND' && regimeKey !== 'TOP_RED') confirmStage = '底部企稳信号 (高赔率左侧潜伏)';
 
     let tieVerdict = '';
     if (trendScore >= 55 && escScore >= 45) {
@@ -840,7 +840,9 @@
     } else if (regimeKey === 'UPTREND') {
       tieVerdict = '上升趋势信号一致：沿20日均线持股，减少频繁差价交易';
     } else if (regimeKey === 'TOP_RED' || regimeKey === 'DOWNTREND') {
-      tieVerdict = `防守优先（${earlyWarningTag}）：高风险或空头主导，严控回撤，等 RSRS 翻正与波动率收敛`;
+      tieVerdict = (c < e20 && rsrs > 0)
+        ? `防守优先（${earlyWarningTag}）：已跌破20日均线，严控回撤，等放量收复EMA20且资金回流`
+        : `防守优先（${earlyWarningTag}）：高风险或空头主导，严控回撤，等 RSRS 翻正与波动率收敛`;
     } else {
       tieVerdict = '左侧蓄势过渡：分批于支撑区试仓，待放量站稳突破带再加仓';
     }
@@ -1122,7 +1124,10 @@
       if (!lat) return;
       const px = card.price ?? lat.close;
       const pctVal = card.pct ?? lat.pct ?? 0;
-      const zone = zoneNameForPrice(px, card.levels);
+      let zone = zoneNameForPrice(px, card.levels);
+      if (zone === '震荡持有观察区' && (lat.close ?? px) < (lat.ema20 ?? px) && (lat.execWeight ?? 1) === 0) {
+        zone = 'EMA20下方弱势防守区';
+      }
       const dTr = lat.deltaTrend ?? 0, dEs = lat.deltaEscape ?? 0;
       const cs = constituentSummary[c];
       const csTxt = cs ? ` 成分股${cs.above20Count}/${cs.total}只站稳20日线（${cs.resonanceLabel}）。` : '（宽基指数不单列个股，结合行业扩散与基差评估。）';
@@ -1443,17 +1448,15 @@
       const sr = Array.isArray(baseMc.soxxRecent) ? baseMc.soxxRecent.slice() : [];
       if (!sr.length || sr[sr.length - 1][0] < qSoxx.date) sr.push([qSoxx.date, qSoxx.price]);
       else sr[sr.length - 1] = [qSoxx.date, qSoxx.price];
-      if (sr.length >= 6) {
-        const refSoxx = sr[sr.length - 6][1];
-        if (refSoxx > 0) {
-          mc.soxRet5 = roundN((qSoxx.price / refSoxx - 1.0) * 100.0, 2);
-          appData.macro.soxx = Object.assign({}, appData.macro.soxx || {}, { pct5d: mc.soxRet5 });
-          macroLiveUpdated = true;
-          macroUpdatedTags.push(`SOXX5日${mc.soxRet5 >= 0 ? '+' : ''}${mc.soxRet5}%`);
-        }
-      } else if (baseMc.soxxAnchor > 0) {
-        mc.soxRet5 = roundN((qSoxx.price / baseMc.soxxAnchor - 1.0) * 100.0, 2);
+      const prior5 = sr.filter(x => x[0] < qSoxx.date && daysBetweenIso(x[0], qSoxx.date) >= 5);
+      const refSoxx = prior5.length
+        ? prior5[prior5.length - 1][1]
+        : (sr.length >= 6 ? sr[sr.length - 6][1] : (baseMc.soxxAnchor || 0));
+      if (refSoxx > 0) {
+        mc.soxRet5 = roundN((qSoxx.price / refSoxx - 1.0) * 100.0, 2);
+        appData.macro.soxx = Object.assign({}, appData.macro.soxx || {}, { pct5d: mc.soxRet5 });
         macroLiveUpdated = true;
+        macroUpdatedTags.push(`SOXX5日${mc.soxRet5 >= 0 ? '+' : ''}${mc.soxRet5}%`);
       }
     }
 
